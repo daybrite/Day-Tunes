@@ -177,7 +177,7 @@ fn stream_line(codec: &str, bitrate: i64, hls: bool) -> String {
     parts.join(" · ")
 }
 
-/// `🇫🇷 France · MP3 · 128 kbps · jazz, blues`.
+/// Country and genre keep station rows easy to scan.
 fn station_meta(s: &Station) -> String {
     let mut parts = Vec::new();
     if !s.country.is_empty() {
@@ -186,10 +186,6 @@ fn station_meta(s: &Station) -> String {
                 .trim()
                 .to_string(),
         );
-    }
-    let stream = stream_line(&s.codec, s.bitrate, s.hls);
-    if !stream.is_empty() {
-        parts.push(stream);
     }
     let tags: Vec<String> = tag_list(&s.tags).into_iter().take(2).collect();
     if !tags.is_empty() {
@@ -238,6 +234,8 @@ impl Place {
             Place::Desktop => {
                 scene.detail.set(Some(detail));
                 scene.detail_open.set(true);
+                scene.inspector_visible.set(true);
+                scene.station_technical.set(false);
             }
             Place::Shelf => {
                 let route = match detail {
@@ -289,8 +287,11 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
     // tab bar, which has no sidebar mode to grow into.
     let nav = nav(scene.section)
         .style(NavStyle::Sidebar)
-        .title(res::str::app_title())
-        .content_list(
+        .title(move || section_title(&scene.section.get()));
+    let nav = if cfg!(feature = "appkit") {
+        nav
+    } else {
+        nav.content_list(
             ContentList::new(content_pane)
                 .width(380.0)
                 .only_for(|s: &Section| {
@@ -298,7 +299,8 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                 })
                 .detail_visible(scene.detail_open)
                 .detail_title(move || detail_title(scene)),
-        );
+        )
+    };
     // The web build has no files to scan, so its sidebar starts at Radio.
     let nav = if has_local_library() {
         nav.section(
@@ -307,27 +309,27 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                 item(Section::Songs, res::str::nav_songs())
                     .icon(res::vectors::nav_songs)
                     .icon_tint(Color::hex(0xF4511E))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Albums, res::str::nav_albums())
                     .icon(res::vectors::nav_albums)
                     .icon_tint(Color::hex(0x8E24AA))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Artists, res::str::nav_artists())
                     .icon(res::vectors::nav_artists)
                     .icon_tint(Color::hex(0x1E88E5))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Genres, res::str::nav_genres())
                     .icon(res::vectors::nav_genres)
                     .icon_tint(Color::hex(0x00897B))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::RecentlyAdded, res::str::nav_recently_added())
                     .icon(res::vectors::nav_recent)
                     .icon_tint(Color::hex(0x43A047))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::History, res::str::nav_history())
                     .icon(res::vectors::nav_history)
                     .icon_tint(Color::hex(0x6D4C41))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Queue, res::str::nav_queue())
                     .icon(res::vectors::nav_queue)
                     .icon_tint(Color::hex(0x546E7A))
@@ -365,7 +367,7 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                 item(Section::History, res::str::nav_history())
                     .icon(res::vectors::nav_history)
                     .icon_tint(Color::hex(0x6D4C41))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Queue, res::str::nav_queue())
                     .icon(res::vectors::nav_queue)
                     .icon_tint(Color::hex(0x546E7A))
@@ -380,11 +382,11 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                 item(Section::Stations, res::str::nav_stations())
                     .icon(res::vectors::nav_stations)
                     .icon_tint(Color::hex(0xE53935))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::RadioBrowse, res::str::nav_browse())
                     .icon(res::vectors::nav_browse)
                     .icon_tint(Color::hex(0x3949AB))
-                    .page(detail_pane),
+                    .page(desktop_destination),
             ),
         )
         .section(
@@ -397,15 +399,15 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                         let n = app.library.unplayed_count().get();
                         if n == 0 { String::new() } else { n.to_string() }
                     })
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Shows, res::str::nav_shows())
                     .icon(res::vectors::nav_shows)
                     .icon_tint(Color::hex(0x5E35B1))
-                    .page(detail_pane),
+                    .page(desktop_destination),
                 item(Section::Discover, res::str::nav_discover())
                     .icon(res::vectors::nav_discover)
                     .icon_tint(Color::hex(0x039BE5))
-                    .page(detail_pane),
+                    .page(desktop_destination),
             ),
         )
         .items(
@@ -413,14 +415,74 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                 .nav_item(Section::Settings)
                 .map(|i| i.icon(res::vectors::tab_settings)),
         )
-        .destination(|_: &Section| detail_pane())
+        .destination(|_: &Section| desktop_destination())
         .id(day::id!(nav));
     let nav = if primary {
         nav.restore("app.section")
     } else {
         nav.local()
     };
-    column((nav.grow(Dimension::Both), player_bar(scene))).grow(Dimension::Both)
+    column((nav.grow(Dimension::Both), player_bar(scene)))
+        .grow(Dimension::Both)
+        .toolbar(move || {
+            if cfg!(feature = "appkit") {
+                vec![
+                    toolbar_toggle(
+                        day::id!(tb_inspector),
+                        res::str::cmd_inspector(),
+                        scene.inspector_visible,
+                    )
+                    .icon(Symbol::Info)
+                    .tooltip(res::str::cmd_inspector())
+                    .enabled(!matches!(
+                        scene.section.get(),
+                        Section::Queue | Section::Settings
+                    )),
+                ]
+            } else {
+                Vec::new()
+            }
+        })
+}
+
+/// AppKit gives the browsing surface all available space until the inspector is opened.
+fn desktop_destination() -> impl Piece {
+    let scene = Scene::ambient();
+    if cfg!(feature = "appkit") {
+        // Keep one navigation host in charge of the toolbar inset. Nesting AppKit's
+        // inspector split controller here obscures the first rows under its title bar.
+        let compact = || day::size_class().is_some_and(|s| s.width <= WidthClass::Medium);
+        switch(
+            move || compact() && scene.inspector_visible.get(),
+            move |detail_only| {
+                if *detail_only {
+                    detail_pane().grow(Dimension::Both).any()
+                } else {
+                    row((
+                        content_pane().grow(Dimension::Both),
+                        when(
+                            move || scene.inspector_visible.get(),
+                            move || {
+                                row((
+                                    divider().vertical(),
+                                    detail_pane().width(340.0).grow(Dimension::Height),
+                                ))
+                                .grow(Dimension::Height)
+                            },
+                        )
+                        .grow(Dimension::Height),
+                    ))
+                    .grow(Dimension::Both)
+                    .any()
+                }
+            },
+        )
+        .grow(Dimension::Both)
+        .id(day::id!(details_inspector))
+        .any()
+    } else {
+        detail_pane().any()
+    }
 }
 
 /// The pushed detail's navigation-bar title, where the toolkit titles one.
@@ -676,12 +738,14 @@ pub enum TrackRow {
     Full,
     /// Number, title, (artist when it differs), duration: inside an album.
     Album,
+    Table,
 }
 
 fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
     let query = app.library.tracks(
         move || scene.song_sort.get(),
         move || scene.song_query.get(),
+        move || scene.song_descending.get(),
     );
     let pane = column((
         when(
@@ -706,14 +770,28 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
                     .id(day::id!(songs_none))
             },
         ),
-        track_list(
-            scene,
-            app,
-            place,
-            query.clone(),
-            day::id!(song_list),
-            TrackRow::Full,
-        )
+        switch(move || scene.song_table.get() && place == Place::Desktop, {
+            let query = query.clone();
+            move |table: &bool| {
+                column((
+                    (*table).then(|| song_table_header(scene)),
+                    track_list(
+                        scene,
+                        app,
+                        place,
+                        query.clone(),
+                        day::id!(song_list),
+                        if *table {
+                            TrackRow::Table
+                        } else {
+                            TrackRow::Full
+                        },
+                    )
+                    .grow(Dimension::Both),
+                ))
+                .grow(Dimension::Both)
+            }
+        })
         .grow(Dimension::Both),
         // The footer every music app has: how much is here.
         when(
@@ -742,7 +820,7 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
         let shuffle_query = query.clone();
         pane.toolbar(move || {
             let shuffle_query = shuffle_query.clone();
-            vec![
+            let mut entries = vec![
                 toolbar_menu(day::id!(tb_sort), res::str::cmd_sort(), sort_entries(scene))
                     .icon(Symbol::Sort)
                     .tooltip(res::str::cmd_sort()),
@@ -756,7 +834,27 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
                         app.transport
                             .play_items(ids.into_iter().map(Item::Track).collect(), 0);
                     }),
-            ]
+            ];
+            if cfg!(feature = "appkit") {
+                entries.push(
+                    toolbar_menu(
+                        day::id!(tb_song_view),
+                        res::str::cmd_song_view(),
+                        vec![
+                            menu_item(res::str::view_table())
+                                .id(day::id!(view_table))
+                                .checked(scene.song_table.get())
+                                .action(move || scene.song_table.set(true)),
+                            menu_item(res::str::view_artwork())
+                                .id(day::id!(view_artwork))
+                                .checked(!scene.song_table.get())
+                                .action(move || scene.song_table.set(false)),
+                        ],
+                    )
+                    .icon(Symbol::More),
+                );
+            }
+            entries
         })
         .any()
     } else {
@@ -764,16 +862,81 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
     }
 }
 
+fn song_table_header(scene: Scene) -> impl Piece {
+    let header = move |sort, title: LocalizedText, id| {
+        button(move || {
+            let text = title.format();
+            if scene.song_sort.get() == sort {
+                if scene.song_descending.get() {
+                    res::str::sort_descending(text).format()
+                } else {
+                    res::str::sort_ascending(text).format()
+                }
+            } else {
+                text
+            }
+        })
+        .plain()
+        .compact()
+        .action(move || {
+            if scene.song_sort.get_untracked() == sort {
+                scene.song_descending.update(|v| *v = !*v);
+            } else {
+                scene.song_sort.set(sort);
+                scene.song_descending.set(false);
+            }
+        })
+        .id(id)
+        .aligned(Alignment::Leading)
+    };
+    column((
+        row((
+            header(
+                TrackSort::Title,
+                res::str::sort_title(),
+                day::id!(sort_title),
+            )
+            .grow(Dimension::Width.weight(2.0)),
+            header(
+                TrackSort::Artist,
+                res::str::sort_artist(),
+                day::id!(sort_artist),
+            )
+            .grow(Dimension::Width),
+            header(
+                TrackSort::Album,
+                res::str::sort_album(),
+                day::id!(sort_album),
+            )
+            .grow(Dimension::Width),
+            header(
+                TrackSort::Duration,
+                res::str::fact_duration(),
+                day::id!(sort_duration),
+            )
+            .width(72.0),
+        ))
+        .spacing(Space::S)
+        .padding(Insets::symmetric(8.0, 4.0)),
+        divider(),
+    ))
+    .id(day::id!(songs_table_header))
+}
+
 fn sort_entries(scene: Scene) -> Vec<MenuEntry> {
     let entry = |sort: TrackSort, text: LocalizedText| {
         menu_item(text)
             .checked(move || scene.song_sort.get() == sort)
-            .action(move || scene.song_sort.set(sort))
+            .action(move || {
+                scene.song_sort.set(sort);
+                scene.song_descending.set(false);
+            })
     };
     vec![
         entry(TrackSort::Title, res::str::sort_title()),
         entry(TrackSort::Artist, res::str::sort_artist()),
         entry(TrackSort::Album, res::str::sort_album()),
+        entry(TrackSort::Duration, res::str::fact_duration()),
         entry(TrackSort::Added, res::str::sort_added()),
         entry(TrackSort::Played, res::str::sort_played()),
     ]
@@ -831,10 +994,10 @@ fn track_list(
     let mut list = list(query, move |slot: ModelSlot<Track>| {
         track_row(app, slot, style)
     })
-    .row_height(RowHeight::Uniform(if style == TrackRow::Full {
-        56.0
-    } else {
-        44.0
+    .row_height(RowHeight::Uniform(match style {
+        TrackRow::Full => 56.0,
+        TrackRow::Album => 44.0,
+        TrackRow::Table => 30.0,
     }))
     .on_activate(move |e: Elem<Track>| activate(e.key()));
     if place == Place::Desktop {
@@ -877,6 +1040,23 @@ fn track_row(app: App, slot: ModelSlot<Track>, style: TrackRow) -> impl Piece {
             .single_line()
     });
     match style {
+        TrackRow::Table => row((
+            title.grow(Dimension::Width.weight(2.0)),
+            label(move || artist_or_unknown(&slot.artist().read()))
+                .single_line()
+                .secondary()
+                .grow(Dimension::Width),
+            label(move || album_or_unknown(&slot.album().read()))
+                .single_line()
+                .secondary()
+                .grow(Dimension::Width),
+            duration.width(72.0).aligned(Alignment::Trailing),
+        ))
+        .spacing(Space::S)
+        .align(VAlign::Center)
+        .context_menu(menu)
+        .id_of(move || day::id!(track_row, slot.key()))
+        .any(),
         TrackRow::Full => row((
             switch(
                 move || slot.artwork().read(),
@@ -954,12 +1134,18 @@ fn track_row(app: App, slot: ModelSlot<Track>, style: TrackRow) -> impl Piece {
     }
 }
 
-/// A label that takes the accent while `on` holds (a row on air), its own color otherwise.
+/// A label that takes the accent while `on` holds (a row on air), the text color otherwise.
 fn hilite(
     on: impl Fn() -> bool + Copy + 'static,
     make: impl Fn() -> day_pieces::Label + Copy + 'static,
 ) -> impl Piece {
-    when(on, move || make().color(ACCENT)).otherwise(make)
+    make().color(move || {
+        if on() {
+            Ink::from(ACCENT)
+        } else {
+            SystemColor::Text.into()
+        }
+    })
 }
 
 /// The accent glyph beside the row on air.
@@ -2181,6 +2367,9 @@ impl Binding<bool> for ShuffleBinding {
 
 /// The listener's stations: favorites, then the ones played lately.
 fn stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
+    if cfg!(feature = "appkit") {
+        return appkit_stations_pane(scene, app, place).any();
+    }
     let lib = app.library;
     let favorites = lib.favorite_stations();
     let recents = lib.recent_stations();
@@ -2250,6 +2439,67 @@ fn stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
                 .any(),
             },
         ),
+    ))
+    .grow(Dimension::Both)
+    .any()
+}
+
+/// A native scope control above one scrolling list, using the whole available pane.
+fn appkit_stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
+    let lib = app.library;
+    column((
+        picker(
+            scene.stations_recent,
+            [
+                (false, res::str::stations_favorites()),
+                (true, res::str::stations_recent()),
+            ],
+        )
+        .segmented()
+        .id(day::id!(stations_scope))
+        .padding(Insets::symmetric(12.0, 8.0)),
+        divider(),
+        switch(
+            move || scene.stations_recent.get(),
+            move |recent| {
+                let (query, id, empty) = if *recent {
+                    (
+                        lib.recent_stations(),
+                        day::id!(recent_stations),
+                        res::str::stations_recent_empty(),
+                    )
+                } else {
+                    (
+                        lib.favorite_stations(),
+                        day::id!(favorite_stations),
+                        res::str::stations_favorites_empty(),
+                    )
+                };
+                let count = query.clone();
+                column((
+                    when(
+                        move || count.count() == 0,
+                        move || {
+                            column((
+                                label(empty.clone())
+                                    .secondary()
+                                    .id(day::id!(stations_empty)),
+                                button(res::str::nav_browse())
+                                    .bordered()
+                                    .action(move || scene.section.set(Section::RadioBrowse))
+                                    .id(day::id!(stations_browse)),
+                            ))
+                            .spacing(Space::S)
+                            .align(HAlign::Leading)
+                            .padding(Space::L)
+                        },
+                    ),
+                    station_query_list(scene, app, place, query, id, 0).grow(Dimension::Both),
+                ))
+                .grow(Dimension::Both)
+            },
+        )
+        .grow(Dimension::Both),
     ))
     .grow(Dimension::Both)
 }
@@ -2418,15 +2668,16 @@ fn heart(
     station: impl Fn() -> Station + Copy + 'static,
 ) -> impl Piece {
     let lib = app.library;
-    column((when(
-        move || lib.is_favorite_station(id()),
-        || {
-            vector(res::vectors::heart_fill)
-                .tint(ACCENT)
-                .frame(20.0, 20.0)
-        },
-    )
-    .otherwise(|| vector(res::vectors::heart).tint(GREY).frame(20.0, 20.0)),))
+    let favorite = move || lib.is_favorite_station(id());
+    column((vector(move || {
+        if favorite() {
+            res::vectors::heart_fill
+        } else {
+            res::vectors::heart
+        }
+    })
+    .tint(move || if favorite() { ACCENT } else { GREY })
+    .frame(20.0, 20.0),))
     .padding(6.0)
     .on_tap(move || lib.toggle_favorite_station(&station()))
     .id_of(move || day::id!(station_heart, id()))
@@ -2763,7 +3014,7 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
                 .color(ACCENT)
                 .padding(Insets::symmetric(10.0, 3.0))
                 .background(tinted(ACCENT, 0.14))
-                .corner_radius(11.0)
+                .corner_radius(Corner::CAPSULE)
                 .on_tap(move || {
                     let route = Browse::Tag(tag2.clone());
                     if is_phone() {
@@ -2796,7 +3047,6 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
         parts.join(" · ")
     };
     let vote_done: Signal<Option<Result<(), String>>> = Signal::new(None);
-    let uuid = s.uuid.clone();
     let fav_station = s.clone();
     scroll(
         column((
@@ -2884,48 +3134,72 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
             .spacing(Space::S)
             .align(HAlign::Center)
             .grow(Dimension::Width),
-            form((section((
-                labeled(
-                    res::str::fact_stream(),
-                    label(stream_line(&s.codec, s.bitrate, s.hls)),
-                ),
-                labeled(res::str::fact_language(), label(s.language.clone())),
-                labeled(
-                    res::str::fact_votes(),
-                    row((
-                        label(grouped(s.votes)).tabular(),
-                        button(res::str::cmd_vote())
-                            .plain()
-                            .compact()
-                            .enabled(move || vote_done.get().is_none())
-                            .action(move || app.radio.vote(&uuid, vote_done))
-                            .id(day::id!(station_vote)),
-                        label(move || match vote_done.get() {
-                            Some(Ok(())) => res::str::vote_thanks().format(),
-                            Some(Err(e)) => e,
-                            None => String::new(),
-                        })
-                        .font(Font::Caption)
-                        .secondary(),
-                    ))
-                    .spacing(Space::S)
-                    .align(VAlign::Center),
-                ),
-                labeled(
-                    res::str::fact_stream_url(),
-                    label(stream_url(&s))
-                        .font(Font::Caption)
-                        .secondary()
-                        .selectable(),
-                ),
-            ))
-            .title(res::str::section_details()),)),
+            button(res::str::station_technical())
+                .icon(move || {
+                    if scene.station_technical.get() {
+                        Symbol::Down
+                    } else {
+                        Symbol::Forward
+                    }
+                })
+                .plain()
+                .action(move || scene.station_technical.update(|v| *v = !*v))
+                .id(day::id!(station_technical_toggle)),
+            when(
+                move || scene.station_technical.get(),
+                move || station_technical_details(app, s.clone(), vote_done),
+            ),
         ))
         .spacing(Space::L)
         .align(HAlign::Leading)
         .padding(Space::L),
     )
     .grow(Dimension::Both)
+}
+
+fn station_technical_details(
+    app: App,
+    s: Station,
+    vote_done: Signal<Option<Result<(), String>>>,
+) -> impl Piece {
+    let uuid = s.uuid.clone();
+    form((section((
+        labeled(
+            res::str::fact_stream(),
+            label(stream_line(&s.codec, s.bitrate, s.hls)),
+        ),
+        labeled(res::str::fact_language(), label(s.language.clone())),
+        labeled(
+            res::str::fact_votes(),
+            row((
+                label(grouped(s.votes)).tabular(),
+                button(res::str::cmd_vote())
+                    .plain()
+                    .compact()
+                    .enabled(move || vote_done.get().is_none())
+                    .action(move || app.radio.vote(&uuid, vote_done))
+                    .id(day::id!(station_vote)),
+                label(move || match vote_done.get() {
+                    Some(Ok(())) => res::str::vote_thanks().format(),
+                    Some(Err(e)) => e,
+                    None => String::new(),
+                })
+                .font(Font::Caption)
+                .secondary(),
+            ))
+            .spacing(Space::S)
+            .align(VAlign::Center),
+        ),
+        labeled(
+            res::str::fact_stream_url(),
+            label(stream_url(&s))
+                .font(Font::Caption)
+                .secondary()
+                .selectable(),
+        ),
+    ))
+    .title(res::str::section_details()),))
+    .id(day::id!(station_technical_details))
 }
 
 /// What the player says, as a line.
@@ -3031,7 +3305,7 @@ fn episode_list(
                         column(())
                             .frame(8.0, 8.0)
                             .background(ACCENT)
-                            .corner_radius(4.0)
+                            .corner_radius(Corner::CAPSULE)
                     },
                 ),
                 download_mark(app, move || slot.key()),
@@ -3942,8 +4216,28 @@ pub fn add_podcast_by_url(app: App, scene: Scene) {
 
 // --- the player bar and now playing -----------------------------------------------------------------
 
+/// Keep the app identity visible while idle; loaded media retains its own artwork.
+fn player_art(t: Transport, size: f64, radius: f64) -> impl Piece {
+    switch(
+        move || t.loaded.get().map(|l| (l.item, l.art)),
+        move |loaded| match loaded {
+            Some((_, art)) => {
+                art_piece(art.clone(), size, radius, untrack(|| loaded_glyph(t))).any()
+            }
+            None => image(res::images::app_logo)
+                .decorative()
+                .frame(size, size)
+                .corner_radius(radius)
+                .any(),
+        },
+    )
+}
+
 /// The desktop's bottom bar: what is on, the transport, the position, the volume.
 fn player_bar(scene: Scene) -> impl Piece {
+    if cfg!(feature = "appkit") {
+        return appkit_player_bar(scene).any();
+    }
     let app = App::app();
     let t = app.transport;
     let loaded = move || t.loaded.get();
@@ -3951,12 +4245,7 @@ fn player_bar(scene: Scene) -> impl Piece {
     row((
         // What is on.
         row((
-            keyed(
-                move || loaded().map(|l| (l.item, l.art)),
-                move |(_, art): &(Item, Art)| {
-                    art_piece(art.clone(), 56.0, 6.0, untrack(|| loaded_glyph(t)))
-                },
-            ),
+            player_art(t, 56.0, 6.0),
             column((
                 label(move || now_title(t))
                     .font(Font::Headline)
@@ -4038,6 +4327,173 @@ fn player_bar(scene: Scene) -> impl Piece {
     // Taller on a tablet, where the seek slider under the play button is a 44 pt touch target.
     .height(if has_menu_bar() { 84.0 } else { 110.0 })
     .id(day::id!(player_bar))
+    .any()
+}
+
+/// Flexible widths keep transport and queue controls inside the window. On narrow
+/// windows metadata and volume share a row above the playback controls.
+fn appkit_player_bar(scene: Scene) -> impl Piece {
+    let t = App::app().transport;
+    let has = move || t.loaded.get().is_some();
+    let metadata = move || {
+        row((
+            player_art(t, 40.0, 6.0),
+            column((
+                label(move || now_title(t))
+                    .font(Font::Headline)
+                    .single_line()
+                    .id(day::id!(bar_title)),
+                label(move || now_subtitle(t))
+                    .font(Font::Caption)
+                    .secondary()
+                    .single_line()
+                    .id(day::id!(bar_subtitle)),
+            ))
+            .spacing(2.0)
+            .align(HAlign::Leading)
+            .grow(Dimension::Width),
+        ))
+        .spacing(Space::S)
+        .align(VAlign::Center)
+        .grow(Dimension::Width)
+        .on_tap(move || open_loaded(scene))
+        .id(day::id!(bar_metadata))
+    };
+    let controls = move || {
+        column((
+            row((
+                small_glyph(
+                    res::vectors::shuffle,
+                    move || t.shuffle.get(),
+                    has,
+                    move || t.set_shuffle(!t.shuffle.get_untracked()),
+                    day::id!(bar_shuffle),
+                )
+                .a11y(|a| a.label(res::str::cmd_shuffle())),
+                transport_glyph(
+                    res::vectors::skip_previous,
+                    20.0,
+                    has,
+                    move || t.previous(),
+                    day::id!(bar_previous),
+                )
+                .a11y(|a| a.label(res::str::cmd_previous())),
+                play_button(t, 34.0, day::id!(bar_play)).a11y(move |a| {
+                    a.label(move || {
+                        if t.is_active() {
+                            res::str::cmd_pause().format()
+                        } else {
+                            res::str::cmd_play().format()
+                        }
+                    })
+                }),
+                transport_glyph(
+                    res::vectors::skip_next,
+                    20.0,
+                    move || t.has_next(),
+                    move || t.next(),
+                    day::id!(bar_next),
+                )
+                .a11y(|a| a.label(res::str::cmd_next())),
+                repeat_glyph(t, day::id!(bar_repeat)).a11y(|a| a.label(res::str::cmd_repeat())),
+            ))
+            .spacing(10.0)
+            .align(VAlign::Center),
+            when(has, move || appkit_timeline(t)),
+        ))
+        .spacing(4.0)
+        .align(HAlign::Center)
+        .grow(Dimension::Width)
+    };
+    let volume = move || {
+        row((
+            vector(res::vectors::volume_down)
+                .tint(GREY)
+                .frame(16.0, 16.0),
+            slider(t.volume)
+                .range(0.0..=1.0)
+                .frame(90.0, 24.0)
+                .a11y(|a| a.label(res::str::volume()))
+                .id(day::id!(bar_volume)),
+            small_glyph(
+                res::vectors::nav_queue,
+                move || scene.section.get() == Section::Queue,
+                move || true,
+                move || scene.section.set(Section::Queue),
+                day::id!(bar_queue),
+            )
+            .a11y(|a| a.label(res::str::nav_queue())),
+        ))
+        .spacing(Space::S)
+        .align(VAlign::Center)
+    };
+    switch(
+        || day::size_class().is_some_and(|s| s.width == WidthClass::Compact),
+        move |compact| {
+            if *compact {
+                column((
+                    row((metadata(), volume()))
+                        .spacing(Space::M)
+                        .align(VAlign::Center),
+                    controls(),
+                ))
+                .spacing(Space::S)
+                .any()
+            } else {
+                row((metadata(), controls(), volume()))
+                    .spacing(Space::M)
+                    .align(VAlign::Center)
+                    .any()
+            }
+        },
+    )
+    .padding(Insets::symmetric(16.0, 10.0))
+    .id(day::id!(player_bar))
+}
+
+fn appkit_timeline(t: Transport) -> impl Piece {
+    switch(
+        move || t.loaded.with(|l| l.as_ref().is_some_and(|l| l.live)),
+        move |live| {
+            if *live {
+                label(move || {
+                    if t.is_active() {
+                        res::str::live().format()
+                    } else {
+                        state_line(&t.state())
+                    }
+                })
+                .font(Font::Caption2)
+                .color(ACCENT)
+                .id(day::id!(bar_live))
+                .any()
+            } else {
+                row((
+                    label(move || clock(t.scrub.get().unwrap_or_else(|| t.position())))
+                        .font(Font::Caption2)
+                        .secondary()
+                        .tabular()
+                        .width(38.0),
+                    slider(ScrubBinding(t))
+                        .range(0.0..=1.0)
+                        .enabled(move || t.can_seek())
+                        .height(18.0)
+                        .grow(Dimension::Width)
+                        .a11y(|a| a.label(res::str::playback_position()))
+                        .id(day::id!(bar_seek)),
+                    label(move || clock(t.loaded.with(|l| l.as_ref().map_or(0.0, |l| l.duration))))
+                        .font(Font::Caption2)
+                        .secondary()
+                        .tabular()
+                        .width(38.0),
+                ))
+                .spacing(Space::XS)
+                .align(VAlign::Center)
+                .grow(Dimension::Width)
+                .any()
+            }
+        },
+    )
 }
 
 /// The placeholder glyph for what is loaded.
@@ -4113,22 +4569,18 @@ fn now_subtitle(t: Transport) -> String {
 fn play_button(t: Transport, size: f64, id: day::ElementId) -> impl Piece {
     let has = move || t.loaded.get().is_some();
     // A stack centers on both axes; a column would leave the glyph at the top of the disc.
-    zstack((when(
-        move || t.is_active(),
-        move || {
-            vector(res::vectors::pause)
-                .tint(Color::hex(0xFFFFFF))
-                .frame(size * 0.5, size * 0.5)
-        },
-    )
-    .otherwise(move || {
-        vector(res::vectors::play_arrow)
-            .tint(Color::hex(0xFFFFFF))
-            .frame(size * 0.5, size * 0.5)
-    }),))
+    zstack((vector(move || {
+        if t.is_active() {
+            res::vectors::pause
+        } else {
+            res::vectors::play_arrow
+        }
+    })
+    .tint(Color::WHITE)
+    .frame(size * 0.5, size * 0.5),))
     .frame(size, size)
     .background(move || if has() { ACCENT } else { tinted(ACCENT, 0.4) })
-    .corner_radius(size / 2.0)
+    .corner_radius(Corner::CAPSULE)
     .on_tap(move || t.toggle())
     .id(id)
 }
@@ -4321,13 +4773,7 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
     let episode = move || matches!(t.current(), Some(Item::Episode(_)));
     column((
         spacer(),
-        keyed(
-            move || t.loaded.get().map(|l| (l.item, l.art)),
-            move |(_, art): &(Item, Art)| {
-                art_piece(art.clone(), art_size, 20.0, untrack(|| loaded_glyph(t)))
-            },
-        )
-        .id(day::id!(playing_art)),
+        player_art(t, art_size, 20.0).id(day::id!(playing_art)),
         label(move || now_title(t))
             .font(Font::Title2)
             .align(TextAlign::Center)
@@ -4482,12 +4928,7 @@ fn with_mini(scene: Scene, page: impl Piece) -> impl Piece {
             move || t.loaded.get().is_some(),
             move || {
                 row((
-                    keyed(
-                        move || t.loaded.get().map(|l| (l.item, l.art)),
-                        move |(_, art): &(Item, Art)| {
-                            art_piece(art.clone(), 44.0, 6.0, untrack(|| loaded_glyph(t)))
-                        },
-                    ),
+                    player_art(t, 44.0, 6.0),
                     column((
                         label(move || now_title(t))
                             .font(Font::Subheadline)

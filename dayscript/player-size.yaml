@@ -1,0 +1,15 @@
+# Launch separately at the desired actual window size using --capture-size.
+# AppKit's dayscript resize operation is not supported by the current CLI.
+flow:
+  - navigate: { route: songs }
+  - wait_for: { id: songs_count, within: 60 }
+  - assert_visible: { id: bar_queue }
+  - activate: { id: song_list, index: 0 }
+  - wait_for: { id: bar_seek }
+  - assert_visible: { id: bar_queue }
+  - screenshot: player-sized
+  - select: { id: song_list, index: 0 }
+  - wait_for: { id: track_title }
+  - screenshot: inspector-sized
+  - toolbar: { item: tb_inspector, on: false }
+  - assert_visible: { id: song_list }

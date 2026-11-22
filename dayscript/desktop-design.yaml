@@ -1,0 +1,48 @@
+# Run on macos-appkit with the same bundled fixtures as walkthrough.yaml.
+# Synthetic fixture titles below are publication metadata, not UI translations.
+flow:
+  - navigate: { route: songs }
+  - wait_for: { id: songs_count, within: 60 }
+  - wait_for: { id: sort_title }
+  - assert_hidden: { id: bar_seek }
+  - pause: { secs: 1 }
+  - screenshot: songs-table-wide
+  - tap: { id: sort_title }
+  - select: { id: song_list, index: 0 }
+  - assert_text: { id: track_title, text: "Slow Hours" }
+  - toolbar: { item: tb_inspector, on: false }
+  - assert_hidden: { id: track_title }
+  - toolbar: { item: tb_inspector, on: true }
+  - assert_visible: { id: track_title }
+  - screenshot: songs-inspector
+  - toolbar: { item: tb_inspector, on: false }
+  - tap: { id: sort_artist }
+  - tap: { id: sort_album }
+  - tap: { id: sort_duration }
+  - tap: { id: sort_title }
+  - menu: { id: menu_view_artwork }
+  - assert_hidden: { id: songs_table_header }
+  - assert_visible: { id: song_list }
+  - screenshot: songs-artwork-list
+  - menu: { id: menu_view_table }
+  - assert_visible: { id: songs_table_header }
+  - activate: { id: song_list, index: 0 }
+  - wait_for: { id: bar_seek }
+  - assert_visible: { id: bar_queue }
+  - screenshot: player-playing
+  - navigate: { route: browse }
+  - wait_for: { id: browse_list, within: 30 }
+  - select: { id: browse_list, index: 0 }
+  - wait_for: { id: station_name }
+  - assert_hidden: { id: station_technical_details }
+  - tap: { id: station_technical_toggle }
+  - assert_visible: { id: station_technical_details }
+  - screenshot: station-technical
+  - tap: { id: station_technical_toggle }
+  - assert_hidden: { id: station_technical_details }
+  - tap: { id: station_play }
+  - wait_for: { id: bar_live }
+  - assert_hidden: { id: bar_seek }
+  - screenshot: radio-live-player
+  - navigate: { route: albums }
+  - screenshot: albums-wide

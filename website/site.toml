@@ -35,8 +35,7 @@ accent-color = "#F25C38"
 # harmony, web) — defaults to the first one the app builds.
 # default-platform = "web"
 
-# A tuning dial with the signal spreading from it; bloom carries the arcs
-# further out.
+# A soft glow around the violet and peach ribbon note.
 icon-effect = "bloom"
 
 # Locale tags the site is kept in sync with — maintained by `day localize add/remove`, not by hand.

@@ -497,6 +497,7 @@ impl Library {
         &self,
         sort: impl Fn() -> TrackSort + 'static,
         search: impl Fn() -> String + 'static,
+        descending: impl Fn() -> bool + 'static,
     ) -> Query<Track> {
         self.container.query_fn::<Track>(move || {
             let mut f = Fetch::new();
@@ -504,17 +505,37 @@ impl Library {
             if let Some(expr) = fts_expression(&q) {
                 f = f.filter(Track::fts().matches(expr));
             }
+            let descending = descending();
             match sort() {
-                TrackSort::Title => f.sort(Track::title().asc()),
+                TrackSort::Title => f.sort(if descending {
+                    Track::title().desc()
+                } else {
+                    Track::title().asc()
+                }),
                 TrackSort::Artist => f
-                    .sort(Track::artist().asc())
+                    .sort(if descending {
+                        Track::artist().desc()
+                    } else {
+                        Track::artist().asc()
+                    })
                     .sort(Track::album().asc())
                     .sort(Track::disc_no().asc())
                     .sort(Track::track_no().asc()),
                 TrackSort::Album => f
-                    .sort(Track::album().asc())
+                    .sort(if descending {
+                        Track::album().desc()
+                    } else {
+                        Track::album().asc()
+                    })
                     .sort(Track::disc_no().asc())
                     .sort(Track::track_no().asc()),
+                TrackSort::Duration => f
+                    .sort(if descending {
+                        Track::duration().desc()
+                    } else {
+                        Track::duration().asc()
+                    })
+                    .sort(Track::title().asc()),
                 TrackSort::Added => f.sort(Track::added().desc()),
                 TrackSort::Played => f.sort(Track::last_played().desc()),
             }
@@ -1398,6 +1419,7 @@ pub enum TrackSort {
     Title,
     Artist,
     Album,
+    Duration,
     Added,
     Played,
 }
@@ -1610,6 +1632,41 @@ mod tests {
         assert_eq!(extension_for("audio/mpeg", "https://x/y.bin"), "mp3");
         assert_eq!(extension_for("", "https://x/show.m4a?sig=1"), "m4a");
         assert_eq!(extension_for("", "https://x/stream"), "mp3");
+    }
+
+    #[test]
+    fn song_columns_sort_in_both_directions() {
+        let lib = Library::in_memory();
+        // Synthetic library rows deliberately order each column differently.
+        for (id, title, artist, album, duration) in [
+            (1, "Alpha", "Zulu", "Middle", 30.0),
+            (2, "Beta", "Alpha", "Zulu", 10.0),
+            (3, "Gamma", "Middle", "Alpha", 20.0),
+        ] {
+            lib.container.insert(Track {
+                id,
+                title: title.into(),
+                artist: artist.into(),
+                album: album.into(),
+                duration,
+                ..Default::default()
+            });
+        }
+        for (sort, ascending) in [
+            (TrackSort::Title, vec![1, 2, 3]),
+            (TrackSort::Artist, vec![2, 3, 1]),
+            (TrackSort::Album, vec![3, 1, 2]),
+            (TrackSort::Duration, vec![2, 3, 1]),
+        ] {
+            for descending in [false, true] {
+                let query = lib.tracks(move || sort, String::new, move || descending);
+                let mut expected = ascending.clone();
+                if descending {
+                    expected.reverse();
+                }
+                assert_eq!(Library::ids_of(&query), expected);
+            }
+        }
     }
 
     #[test]

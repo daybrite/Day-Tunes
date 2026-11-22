@@ -184,6 +184,8 @@ search_stations = Search stations
 stations_empty = Stations you keep, and the ones you play, appear here.
 stations_favorites = My Stations
 stations_recent = Recently Played
+stations_favorites_empty = Save stations using the heart button to find them here.
+stations_recent_empty = Stations you play appear here.
 station_count = { $count ->
     [one] 1 station
    *[other] { $count } stations
@@ -272,3 +274,14 @@ permission_biometrics = Unlock the scrobbling account kept in the keychain.
 # The background-playback notification (Android).
 background_description = Playing in the background
 background_channel = Playback
+
+# Desktop browsing and inspector controls.
+cmd_inspector = Inspector
+cmd_song_view = Song View
+view_table = Compact Table
+view_artwork = Artwork List
+station_technical = Technical Details
+volume = Volume
+playback_position = Playback Position
+sort_ascending = { $column } ↑
+sort_descending = { $column } ↓

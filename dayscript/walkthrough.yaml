@@ -161,6 +161,18 @@ flow:
   - navigate: { route: stations, skip_on: [uikit, material, arkui] }
   - wait_for: { id: favorite_stations }
   - screenshot: stations
+  # AppKit switches between full-height lists using a native segmented control.
+  - select: { id: favorite_stations, index: 0, only_on: [appkit] }
+  - wait_for: { id: station_name, only_on: [appkit] }
+  - select: { id: stations_scope, index: 1, only_on: [appkit] }
+  - wait_for: { id: recent_stations, only_on: [appkit] }
+  - assert_hidden: { id: favorite_stations, only_on: [appkit] }
+  - assert_hidden: { id: station_name, only_on: [appkit] }
+  - screenshot: { name: stations-recent, only_on: [appkit] }
+  - scroll_to: { id: recent_stations, edge: bottom, only_on: [appkit] }
+  - select: { id: stations_scope, index: 0, only_on: [appkit] }
+  - wait_for: { id: favorite_stations, only_on: [appkit] }
+  - assert_hidden: { id: recent_stations, only_on: [appkit] }
 
   # --- Podcasts -------------------------------------------------------------------------------------
   # Discover lists the chart; a show previews, then subscribes; its episodes arrive.

@@ -229,6 +229,12 @@ pub struct Scene {
     /// The Songs list's order and filter.
     pub song_sort: Signal<library::TrackSort>,
     pub song_query: Signal<String>,
+    pub song_table: Signal<bool>,
+    pub song_descending: Signal<bool>,
+    pub inspector_visible: Signal<bool>,
+    pub station_technical: Signal<bool>,
+    /// The AppKit station list: favorites or recently played.
+    pub stations_recent: Signal<bool>,
     /// The desktop radio browse: the cut and the pushed scope.
     pub radio_cut: Signal<usize>,
     pub radio_path: Signal<Vec<Browse>>,
@@ -258,6 +264,11 @@ impl Ambient for Scene {
             context: Signal::new(Vec::new()),
             song_sort: Signal::new(library::TrackSort::Title),
             song_query: Signal::new(String::new()),
+            song_table: Signal::new(cfg!(feature = "appkit")),
+            song_descending: Signal::new(false),
+            inspector_visible: Signal::new(false),
+            station_technical: Signal::new(false),
+            stations_recent: Signal::new(false),
             radio_cut: Signal::new(0),
             radio_path: Signal::new(Vec::new()),
             radio_query: Signal::new(String::new()),
@@ -277,11 +288,15 @@ impl Scene {
         self.context.set(context);
         self.detail.set(Some(detail));
         self.detail_open.set(true);
+        self.inspector_visible.set(true);
+        self.station_technical.set(false);
     }
 
     pub fn close_detail(self) {
         self.detail.set(None);
         self.detail_open.set(false);
+        self.inspector_visible.set(false);
+        self.station_technical.set(false);
     }
 }
 
@@ -296,6 +311,7 @@ pub fn root() -> impl Piece {
     let prefs = Preferences::new()
         .about(
             About::from_manifest()
+                .icon(res::images::app_logo)
                 .tagline(res::str::about_tagline())
                 .link(res::str::day_about_website(), "https://daybrite.dev")
                 .source("https://github.com/daybrite/Day-Tunes"),
@@ -314,6 +330,9 @@ pub fn root() -> impl Piece {
     });
     if has_menu_bar() {
         app_menu(move || menus(app));
+    }
+    if cfg!(feature = "appkit") {
+        dock_menu(move || dock_entries(app.transport));
     }
     // The chart and the subscriptions, a moment after the first frame; a scripted run also
     // imports its bundled library here (`TUNES_LIBRARY_IMPORT=asset:library-fixture`).
@@ -338,10 +357,13 @@ pub fn root() -> impl Piece {
 /// One window's UI: the first window's, and every File ▸ New Window's.
 fn window_shell(primary: bool, prefs: Prefs) -> impl Piece {
     Scene::scoped(move |scene| {
-        let app = App::app();
         // A section change starts from its list.
         watch(
             move || scene.section.get(),
+            move |_, _| scene.close_detail(),
+        );
+        watch(
+            move || scene.stations_recent.get(),
             move |_, _| scene.close_detail(),
         );
         watch(
@@ -360,16 +382,7 @@ fn window_shell(primary: bool, prefs: Prefs) -> impl Piece {
                 }
             },
         );
-        day::window_title(move || match app.transport.loaded.get() {
-            Some(l) if app.transport.is_active() => {
-                if l.artist.is_empty() {
-                    l.title
-                } else {
-                    format!("{} · {}", l.title, l.artist)
-                }
-            }
-            _ => res::str::app_title().format(),
-        });
+        day::window_title(move || pages::section_title(&scene.section.get()));
         switch(phone_layout, move |&phone| {
             let section = scene.section.get_untracked();
             let moved = section.for_shell(phone);
@@ -504,10 +517,151 @@ fn menus(app: App) -> Vec<MenuEntry> {
                     .shortcut(Shortcut::primary("u"))
                     .action(front(|s| s.section.set(Section::Queue))),
                 menu_separator(),
+                sub_menu(
+                    res::str::cmd_song_view(),
+                    vec![
+                        menu_item(res::str::view_table())
+                            .id(day::id!(menu_view_table))
+                            .enabled(cfg!(feature = "appkit"))
+                            .checked(Scene::focused().is_some_and(|s| s.song_table.get()))
+                            .action(front(|s| s.song_table.set(true))),
+                        menu_item(res::str::view_artwork())
+                            .id(day::id!(menu_view_artwork))
+                            .enabled(cfg!(feature = "appkit"))
+                            .checked(Scene::focused().is_some_and(|s| !s.song_table.get()))
+                            .action(front(|s| s.song_table.set(false))),
+                    ],
+                ),
+                menu_item(res::str::cmd_inspector())
+                    .id(day::id!(menu_inspector))
+                    .shortcut(Shortcut::primary("i").shift())
+                    .enabled(cfg!(feature = "appkit"))
+                    .checked(Scene::focused().is_some_and(|s| s.inspector_visible.get()))
+                    .action(front(|s| s.inspector_visible.update(|v| *v = !*v))),
                 menu_item(res::str::cmd_find())
                     .shortcut(Shortcut::primary("f"))
                     .action(day::focus_search),
             ],
         ),
     ]
+}
+
+/// Metadata is publication-supplied text. Missing fields are omitted, never invented.
+fn dock_entries(t: Transport) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    if let Some(loaded) = t.loaded.get() {
+        for (id, text) in dock_metadata(&loaded, t.stream_title()) {
+            entries.push(menu_item(text).id(id).enabled(false));
+        }
+        entries.push(menu_separator());
+    } else {
+        entries.push(menu_item(res::str::playing_nothing()).enabled(false));
+    }
+    entries.extend([
+        menu_item(if t.is_active() {
+            res::str::cmd_pause()
+        } else {
+            res::str::cmd_play()
+        })
+        .id(day::id!(dock_play_pause))
+        .enabled(t.loaded.get().is_some())
+        .action(move || t.toggle()),
+        menu_item(res::str::cmd_previous())
+            .id(day::id!(dock_previous))
+            .enabled(t.loaded.get().is_some())
+            .action(move || t.previous()),
+        menu_item(res::str::cmd_next())
+            .id(day::id!(dock_next))
+            .enabled(t.has_next())
+            .action(move || t.next()),
+    ]);
+    entries
+}
+
+fn dock_metadata(
+    loaded: &transport::Loaded,
+    stream: Option<day_piece_media::StreamMetadata>,
+) -> Vec<(day::ElementId, String)> {
+    let (title, artist, album) = if loaded.live {
+        match stream {
+            Some(m) if !m.title.trim().is_empty() => (m.title, m.artist, m.album),
+            // A station's loaded artist is its country, not the current song's artist.
+            _ => (loaded.title.clone(), String::new(), String::new()),
+        }
+    } else {
+        (
+            loaded.title.clone(),
+            loaded.artist.clone(),
+            loaded.album.clone(),
+        )
+    };
+    [
+        (day::id!(dock_title), title),
+        (day::id!(dock_artist), artist),
+        (day::id!(dock_album), album),
+    ]
+    .into_iter()
+    .filter(|(_, text)| !text.trim().is_empty())
+    .collect()
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    // Synthetic publication metadata for the Dock's missing-field and live-stream cases.
+    fn fixture(live: bool) -> transport::Loaded {
+        transport::Loaded {
+            item: Item::Track(1),
+            title: "Fixture Song".into(),
+            artist: "Fixture Artist".into(),
+            album: "Fixture Album".into(),
+            art: transport::Art::None,
+            duration: 180.0,
+            live,
+            url: String::new(),
+        }
+    }
+
+    fn texts(
+        loaded: &transport::Loaded,
+        stream: Option<day_piece_media::StreamMetadata>,
+    ) -> Vec<String> {
+        dock_metadata(loaded, stream)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn dock_shows_available_track_fields_and_omits_blank_fields() {
+        let mut loaded = fixture(false);
+        assert_eq!(
+            texts(&loaded, None),
+            ["Fixture Song", "Fixture Artist", "Fixture Album"]
+        );
+        loaded.artist = "  ".into();
+        loaded.album.clear();
+        assert_eq!(texts(&loaded, None), ["Fixture Song"]);
+    }
+
+    #[test]
+    fn live_dock_uses_stream_metadata_without_stale_station_fields() {
+        let loaded = fixture(true);
+        assert_eq!(texts(&loaded, None), ["Fixture Song"]);
+        let stream = day_piece_media::StreamMetadata {
+            title: "Live Song".into(),
+            artist: "Live Artist".into(),
+            album: "Live Album".into(),
+            raw: String::new(),
+        };
+        assert_eq!(
+            texts(&loaded, Some(stream.clone())),
+            ["Live Song", "Live Artist", "Live Album"]
+        );
+        assert_eq!(
+            texts(&fixture(false), Some(stream)),
+            ["Fixture Song", "Fixture Artist", "Fixture Album"]
+        );
+    }
 }

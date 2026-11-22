@@ -1,0 +1,18 @@
+# Run with the bundled library fixture and a fresh DAY_DATA_DIR.
+flow:
+  - wait_for: { id: nav, within: 60 }
+  - navigate: { route: songs }
+  - wait_for: { id: songs_count, within: 60 }
+  - assert_hidden: { id: bar_seek }
+  - screenshot: branding-idle
+  - navigate: { route: queue }
+  - wait_for: { id: playing_title }
+  - screenshot: branding-now-playing
+  - navigate: { route: about }
+  - wait_for: { id: about_name, window: day.about }
+  - screenshot: { name: branding-about, window: day.about }
+  - close_window: { window: day.about }
+  - navigate: { route: songs }
+  - activate: { id: song_list, index: 0 }
+  - wait_for: { id: bar_seek }
+  - screenshot: branding-media-art
