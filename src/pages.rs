@@ -3134,21 +3134,11 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
             .spacing(Space::S)
             .align(HAlign::Center)
             .grow(Dimension::Width),
-            button(res::str::station_technical())
-                .icon(move || {
-                    if scene.station_technical.get() {
-                        Symbol::Down
-                    } else {
-                        Symbol::Forward
-                    }
-                })
-                .plain()
-                .action(move || scene.station_technical.update(|v| *v = !*v))
-                .id(day::id!(station_technical_toggle)),
-            when(
-                move || scene.station_technical.get(),
-                move || station_technical_details(app, s.clone(), vote_done),
-            ),
+            disclosure_group(res::str::station_technical(), move || {
+                station_technical_details(app, s.clone(), vote_done)
+            })
+            .expanded(scene.station_technical)
+            .id(day::id!(station_technical_toggle)),
         ))
         .spacing(Space::L)
         .align(HAlign::Leading)
@@ -3197,8 +3187,7 @@ fn station_technical_details(
                 .secondary()
                 .selectable(),
         ),
-    ))
-    .title(res::str::section_details()),))
+    )),))
     .id(day::id!(station_technical_details))
 }
 
