@@ -1471,7 +1471,7 @@ fn album_grid(
 
 fn album_menu(app: App, key: u64) -> Vec<MenuEntry> {
     let t = app.transport;
-    let ids = move || -> Vec<u64> { Library::ids_of(&app.library.album_tracks(key)) };
+    let ids = move || -> Vec<u64> { Library::keys(app.library.album_tracks_query(key)) };
     vec![
         menu_item(res::str::cmd_play())
             .action(move || t.play_items(ids().into_iter().map(Item::Track).collect(), 0)),
@@ -2027,7 +2027,7 @@ fn playlist_pane(scene: Scene, app: App, place: Place, id: u64) -> impl Piece {
     .on_activate(move |e: Elem<library::PlaylistEntry>| activate(e.key()))
     .reorderable(Reorder::new(move |from, to| lib.move_entry(id, from, to)))
     .deletable(Delete::new(move |index| {
-        let entries = Library::ids_of(&lib.playlist_entries(id));
+        let entries = Library::keys(lib.playlist_entries_query(id));
         if let Some(e) = entries.get(index) {
             lib.remove_entry(*e);
         }
@@ -3718,11 +3718,8 @@ fn shows_pane(scene: Scene, app: App, place: Place) -> impl Piece {
 fn show_menu(app: App, id: u64) -> Vec<MenuEntry> {
     vec![
         menu_item(res::str::cmd_refresh()).action(move || app.podcasts.refresh(id)),
-        menu_item(res::str::cmd_mark_all_played()).action(move || {
-            for e in Library::ids_of(&app.library.podcast_episodes(id)) {
-                app.library.set_episode_position(e, 0.0, Some(true));
-            }
-        }),
+        menu_item(res::str::cmd_mark_all_played())
+            .action(move || app.library.mark_podcast_played(id)),
         menu_separator(),
         menu_item(res::str::cmd_unsubscribe()).action(move || unsubscribe(app, id)),
     ]
@@ -5667,7 +5664,7 @@ pub fn library_group(app: App) -> Group_ {
     )
     .row(
         rows::action(res::str::cmd_rescan(), move || {
-            for id in Library::ids_of(&lib.folders()) {
+            for id in Library::keys(lib.container.query::<library::Folder>()) {
                 if let Some(f) = lib.container.get::<library::Folder>(id) {
                     lib.scan_folder(std::path::PathBuf::from(FolderFields::path(f).read()));
                 }

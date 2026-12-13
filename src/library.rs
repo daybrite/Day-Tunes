@@ -14,7 +14,7 @@
 
 use day::prelude::*;
 use day_persistence::prelude::*;
-use day_persistence::{DbError, Fetch, ModelContainer, Query, Sqlite, Value};
+use day_persistence::{DbError, Fetch, ModelContainer, Query, QueryBuilder, Sqlite, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::path::PathBuf;
@@ -544,13 +544,17 @@ impl Library {
 
     /// The tracks of one album, in disc and track order.
     pub fn album_tracks(&self, key: u64) -> Query<Track> {
+        self.album_tracks_query(key).live()
+    }
+
+    /// [`Library::album_tracks`], to read once.
+    pub fn album_tracks_query(&self, key: u64) -> QueryBuilder<'_, Track> {
         self.container
             .query::<Track>()
             .filter(Track::album_key().eq(key))
             .sort(Track::disc_no().asc())
             .sort(Track::track_no().asc())
             .sort(Track::title().asc())
-            .live()
     }
 
     /// The tracks of one artist, grouped by album.
@@ -631,6 +635,18 @@ impl Library {
         q.ids_untracked().iter().map(|id| id.handle()).collect()
     }
 
+    /// The ids a query answers, read once, as plain keys: for a command that acts on a set,
+    /// which needs no query kept live. A read failure is logged and reads as empty.
+    pub fn keys<M: day_persistence::Model>(q: QueryBuilder<'_, M>) -> Vec<u64> {
+        match q.try_ids() {
+            Ok(ids) => ids.iter().map(|id| id.handle()).collect(),
+            Err(e) => {
+                error!("could not read the library: {e}");
+                Vec::new()
+            }
+        }
+    }
+
     /// Note a play: the counts on the row, and the history.
     pub fn touch_track(&self, id: u64) {
         if let Some(t) = self.container.get::<Track>(id) {
@@ -641,19 +657,32 @@ impl Library {
         }
     }
 
-    /// Remove a folder and every track scanned from it.
+    /// Remove a folder, every track scanned from it, and those tracks' playlist entries.
+    /// (A scanned file is the listener's own and stays where it is.)
     pub fn remove_folder(&self, id: u64) {
-        let ids = Self::ids_of(
-            &self
-                .container
+        let tracks = Self::keys(
+            self.container
                 .query::<Track>()
-                .filter(Track::folder().eq(id))
-                .live(),
+                .filter(Track::folder().eq(id)),
         );
-        for t in ids {
-            self.remove_track(t);
-        }
-        if let Err(e) = self.container.delete::<Folder>(id) {
+        // In chunks, well inside SQLite's bound-parameter limit for any folder size.
+        let removed = tracks
+            .chunks(500)
+            .try_for_each(|chunk| {
+                self.container
+                    .query::<PlaylistEntry>()
+                    .filter(PlaylistEntry::track().is_in(chunk.iter().copied()))
+                    .delete()
+                    .map(|_| ())
+            })
+            .and_then(|()| {
+                self.container
+                    .query::<Track>()
+                    .filter(Track::folder().eq(id))
+                    .delete()
+            })
+            .and_then(|_| self.container.delete::<Folder>(id));
+        if let Err(e) = removed {
             error!("could not remove the folder: {e}");
         }
         self.refresh_groups();
@@ -662,15 +691,13 @@ impl Library {
     /// Remove one track and its playlist entries. The file itself stays where it is, unless it
     /// was imported under the app's own files, which the import made a copy.
     pub fn remove_track(&self, id: u64) {
-        let entries = Self::ids_of(
-            &self
-                .container
-                .query::<PlaylistEntry>()
-                .filter(PlaylistEntry::track().eq(id))
-                .live(),
-        );
-        for e in entries {
-            let _ = self.container.delete::<PlaylistEntry>(e);
+        if let Err(e) = self
+            .container
+            .query::<PlaylistEntry>()
+            .filter(PlaylistEntry::track().eq(id))
+            .delete()
+        {
+            error!("could not remove the track's playlist entries: {e}");
         }
         if let Some(t) = self.container.get::<Track>(id)
             && t.folder().read() == 0
@@ -697,21 +724,19 @@ impl Library {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn scan_folder(&'static self, path: PathBuf) {
         let folder = hash(path.to_string_lossy().as_bytes());
-        if self.container.get::<Folder>(folder).is_none() {
-            self.container.insert(Folder {
-                id: folder,
-                path: path.to_string_lossy().into_owned(),
-                added: now_secs(),
-                scanned: 0,
-                tracks: 0,
-            });
+        if let Err(e) = self.container.insert_new(Folder {
+            id: folder,
+            path: path.to_string_lossy().into_owned(),
+            added: now_secs(),
+            scanned: 0,
+            tracks: 0,
+        }) {
+            error!("could not add the folder: {e}");
         }
-        let known: std::collections::HashSet<u64> = Self::ids_of(
-            &self
-                .container
+        let known: std::collections::HashSet<u64> = Self::keys(
+            self.container
                 .query::<Track>()
-                .filter(Track::folder().eq(folder))
-                .live(),
+                .filter(Track::folder().eq(folder)),
         )
         .into_iter()
         .collect();
@@ -895,12 +920,13 @@ impl Library {
         let name = name.trim();
         let id = hash_parts(&[name, &now_secs().to_string(), &rand_salt().to_string()]);
         let position = self
-            .playlists
-            .ids_untracked()
-            .iter()
-            .filter_map(|p| self.container.get::<Playlist>(p.handle()))
-            .map(|p| p.position().read())
-            .fold(0.0f64, f64::max)
+            .container
+            .query::<Playlist>()
+            .sort(Playlist::position().desc())
+            .try_first()
+            .ok()
+            .flatten()
+            .map_or(0.0, |p| p.position.max(0.0))
             + 1.0;
         self.container.insert(Playlist {
             id,
@@ -922,10 +948,11 @@ impl Library {
     }
 
     pub fn delete_playlist(&self, id: u64) {
-        for e in Self::ids_of(&self.playlist_entries(id)) {
-            let _ = self.container.delete::<PlaylistEntry>(e);
-        }
-        if let Err(e) = self.container.delete::<Playlist>(id) {
+        let deleted = self
+            .playlist_entries_query(id)
+            .delete()
+            .and_then(|_| self.container.delete::<Playlist>(id));
+        if let Err(e) = deleted {
             error!("could not delete the playlist: {e}");
         }
     }
@@ -938,20 +965,26 @@ impl Library {
     }
 
     pub fn playlist_entries(&self, id: u64) -> Query<PlaylistEntry> {
+        self.playlist_entries_query(id).live()
+    }
+
+    /// [`Library::playlist_entries`], to read once.
+    pub fn playlist_entries_query(&self, id: u64) -> QueryBuilder<'_, PlaylistEntry> {
         self.container
             .query::<PlaylistEntry>()
             .filter(PlaylistEntry::playlist().eq(id))
             .sort(PlaylistEntry::position().asc())
-            .live()
     }
 
     /// The track ids of a playlist, in order.
     pub fn playlist_tracks(&self, id: u64) -> Vec<u64> {
-        Self::ids_of(&self.playlist_entries(id))
-            .into_iter()
-            .filter_map(|e| self.container.get::<PlaylistEntry>(e))
-            .map(|e| e.track().read())
-            .collect()
+        match self.playlist_entries_query(id).try_collect() {
+            Ok(entries) => entries.into_iter().map(|e| e.track).collect(),
+            Err(e) => {
+                error!("could not read the playlist: {e}");
+                Vec::new()
+            }
+        }
     }
 
     pub fn entry_track(&self, entry: u64) -> Option<u64> {
@@ -962,11 +995,15 @@ impl Library {
 
     /// Append tracks to a playlist (a track may appear more than once, as in every player).
     pub fn add_to_playlist(&self, playlist: u64, tracks: &[u64]) {
-        let mut position = Self::ids_of(&self.playlist_entries(playlist))
-            .iter()
-            .filter_map(|e| self.container.get::<PlaylistEntry>(*e))
-            .map(|e| e.position().read())
-            .fold(0.0f64, f64::max);
+        let mut position = self
+            .container
+            .query::<PlaylistEntry>()
+            .filter(PlaylistEntry::playlist().eq(playlist))
+            .sort(PlaylistEntry::position().desc())
+            .try_first()
+            .ok()
+            .flatten()
+            .map_or(0.0, |e| e.position.max(0.0));
         for t in tracks {
             position += 1.0;
             let id = hash_parts(&[
@@ -990,7 +1027,7 @@ impl Library {
 
     /// Move an entry from `from` to `to` within its playlist: one fractional write.
     pub fn move_entry(&self, playlist: u64, from: usize, to: usize) {
-        let ids = Self::ids_of(&self.playlist_entries(playlist));
+        let ids = Self::keys(self.playlist_entries_query(playlist));
         if from >= ids.len() || to >= ids.len() || from == to {
             return;
         }
@@ -1024,25 +1061,15 @@ impl Library {
     }
 
     /// Keep (or refresh) a station row from the index's data, keeping the listener's own
-    /// columns.
+    /// columns. Only the columns the index changed are written.
     pub fn remember_station(&self, s: &Station) -> u64 {
-        if let Some(row) = self.container.get::<Station>(s.id) {
-            row.name().write(s.name.clone());
-            row.url().write(s.url.clone());
-            row.url_resolved().write(s.url_resolved.clone());
-            row.homepage().write(s.homepage.clone());
-            row.favicon().write(s.favicon.clone());
-            row.tags().write(s.tags.clone());
-            row.country().write(s.country.clone());
-            row.countrycode().write(s.countrycode.clone());
-            row.codec().write(s.codec.clone());
-            row.bitrate().write(s.bitrate);
-            row.hls().write(s.hls);
-            row.votes().write(s.votes);
-        } else {
-            let mut row = s.clone();
-            row.added = now_secs();
-            self.container.insert(row);
+        let mut row = s.clone();
+        row.added = now_secs();
+        if let Err(e) = self
+            .container
+            .put_keeping(row, &["favorite", "added", "last_played", "play_count"])
+        {
+            error!("could not keep the station: {e}");
         }
         s.id
     }
@@ -1096,10 +1123,14 @@ impl Library {
     // --- podcasts -----------------------------------------------------------------------------
 
     pub fn podcasts(&self) -> Query<Podcast> {
+        self.podcasts_query().live()
+    }
+
+    /// [`Library::podcasts`], to read once.
+    pub fn podcasts_query(&self) -> QueryBuilder<'_, Podcast> {
         self.container
             .query::<Podcast>()
             .sort(Podcast::title().asc())
-            .live()
     }
 
     pub fn podcast(&self, id: u64) -> Option<Podcast> {
@@ -1115,23 +1146,25 @@ impl Library {
 
     pub fn subscribe(&self, p: Podcast) -> u64 {
         let id = p.id;
-        if self.container.get::<Podcast>(id).is_none() {
-            self.container.insert(p);
+        if let Err(e) = self.container.insert_new(p) {
+            error!("could not subscribe: {e}");
         }
         id
     }
 
     pub fn unsubscribe(&self, id: u64) {
-        for e in Self::ids_of(&self.podcast_episodes(id)) {
-            if let Some(ep) = self.container.get::<Episode>(e) {
-                let local = ep.local().read();
-                if !local.is_empty() {
-                    let _ = std::fs::remove_file(local);
-                }
-            }
-            let _ = self.container.delete::<Episode>(e);
+        let downloads = self
+            .podcast_episodes_query(id)
+            .filter(Episode::local().ne(String::new()))
+            .try_collect();
+        for ep in downloads.iter().flatten() {
+            let _ = std::fs::remove_file(&ep.local);
         }
-        if let Err(e) = self.container.delete::<Podcast>(id) {
+        let removed = self
+            .podcast_episodes_query(id)
+            .delete()
+            .and_then(|_| self.container.delete::<Podcast>(id));
+        if let Err(e) = removed {
             error!("could not unsubscribe: {e}");
         }
     }
@@ -1144,11 +1177,30 @@ impl Library {
     }
 
     pub fn podcast_episodes(&self, podcast: u64) -> Query<Episode> {
+        self.podcast_episodes_query(podcast).live()
+    }
+
+    /// [`Library::podcast_episodes`], to read once.
+    pub fn podcast_episodes_query(&self, podcast: u64) -> QueryBuilder<'_, Episode> {
         self.container
             .query::<Episode>()
             .filter(Episode::podcast().eq(podcast))
             .sort(Episode::published().desc())
-            .live()
+    }
+
+    /// Mark every episode of a subscription played, from the start.
+    pub fn mark_podcast_played(&self, podcast: u64) {
+        let marked = self
+            .container
+            .query::<Episode>()
+            .filter(Episode::podcast().eq(podcast))
+            .update(|ep| {
+                ep.position().write_if_changed(0.0);
+                ep.played().write_if_changed(true);
+            });
+        if let Err(e) = marked {
+            error!("could not mark the episodes played: {e}");
+        }
     }
 
     /// The newest episodes across every subscription, unplayed first.
@@ -1178,25 +1230,40 @@ impl Library {
     /// Merge fetched episodes into a subscription: new rows are added, known rows keep the
     /// listener's position and played flag. Returns how many were new.
     pub fn merge_episodes(&self, podcast: u64, rows: Vec<Episode>) -> usize {
+        // The listener's own columns, and the feed's facts it does not restate.
+        const KEEP: &[&str] = &[
+            "guid",
+            "mime",
+            "bytes",
+            "published",
+            "position",
+            "played",
+            "local",
+            "download",
+            "added",
+        ];
         let mut added = 0;
         for row in rows {
-            if let Some(known) = self.container.get::<Episode>(row.id) {
-                known.title().write(row.title);
-                known.summary().write(row.summary);
-                known.url().write(row.url);
-                if row.duration > 0.0 {
-                    known.duration().write(row.duration);
-                }
-                known.image().write(row.image);
+            // A feed that stops giving a duration does not erase the one already known.
+            let keep: Vec<&str> = if row.duration > 0.0 {
+                KEEP.to_vec()
             } else {
-                self.container.insert(row);
-                added += 1;
+                KEEP.iter().copied().chain(["duration"]).collect()
+            };
+            match self.container.put_keeping(row, &keep) {
+                Ok(Put::Inserted) => added += 1,
+                Ok(_) => {}
+                Err(e) => error!("could not keep an episode: {e}"),
             }
         }
         if let Some(p) = self.container.get::<Podcast>(podcast) {
             p.refreshed().write(now_secs());
-            let n = self.podcast_episodes(podcast).ids_untracked().len() as i64;
-            p.episodes().write(n);
+            match self.podcast_episodes_query(podcast).count() {
+                Ok(n) => {
+                    p.episodes().write_if_changed(n as i64);
+                }
+                Err(e) => error!("could not count the episodes: {e}"),
+            }
         }
         added
     }
@@ -1206,10 +1273,8 @@ impl Library {
             if (ep.position().read() - position).abs() >= 1.0 {
                 ep.position().write(position);
             }
-            if let Some(p) = played
-                && ep.played().read() != p
-            {
-                ep.played().write(p);
+            if let Some(p) = played {
+                ep.played().write_if_changed(p);
             }
         }
     }
@@ -1233,6 +1298,19 @@ impl Library {
             .live()
     }
 
+    /// Forget every play but the newest [`HISTORY_CAP`].
+    fn trim_history(&self) {
+        if let Err(e) = self
+            .container
+            .query::<History>()
+            .sort(History::played().desc())
+            .offset(HISTORY_CAP)
+            .delete()
+        {
+            error!("could not trim the history: {e}");
+        }
+    }
+
     pub fn history_row(&self, id: u64) -> Option<History> {
         self.container.get::<History>(id)?;
         self.container
@@ -1241,30 +1319,23 @@ impl Library {
     }
 
     fn touch_history(&self, kind: i64, item: u64, title: String, subtitle: String) {
-        let id = history_id(kind, item);
-        if let Some(h) = self.container.get::<History>(id) {
-            h.played().write(now_secs());
-            h.title().write(title);
-            h.subtitle().write(subtitle);
-        } else {
-            self.container.insert(History {
-                id,
-                kind,
-                item,
-                title,
-                subtitle,
-                played: now_secs(),
-            });
+        let row = History {
+            id: history_id(kind, item),
+            kind,
+            item,
+            title,
+            subtitle,
+            played: now_secs(),
+        };
+        if let Err(e) = self.container.put(row) {
+            error!("could not note the play: {e}");
         }
-        let ids = Self::ids_of(&self.history());
-        for old in ids.iter().skip(HISTORY_CAP) {
-            let _ = self.container.delete::<History>(*old);
-        }
+        self.trim_history();
     }
 
     pub fn clear_history(&self) {
-        for id in Self::ids_of(&self.history()) {
-            let _ = self.container.delete::<History>(id);
+        if let Err(e) = self.container.clear::<History>() {
+            error!("could not clear the history: {e}");
         }
     }
 
@@ -1277,10 +1348,7 @@ impl Library {
         started: i64,
     ) {
         let id = hash_parts(&[artist, title, &started.to_string()]);
-        if self.container.get::<Scrobble>(id).is_some() {
-            return;
-        }
-        self.container.insert(Scrobble {
+        if let Err(e) = self.container.insert_new(Scrobble {
             id,
             artist: artist.to_string(),
             title: title.to_string(),
@@ -1288,14 +1356,20 @@ impl Library {
             duration,
             started,
             attempts: 0,
-        });
+        }) {
+            error!("could not queue the scrobble: {e}");
+        }
     }
 
     pub fn pending_scrobbles(&self) -> Query<Scrobble> {
+        self.pending_scrobbles_query().live()
+    }
+
+    /// [`Library::pending_scrobbles`], to read once.
+    pub fn pending_scrobbles_query(&self) -> QueryBuilder<'_, Scrobble> {
         self.container
             .query::<Scrobble>()
             .sort(Scrobble::started().asc())
-            .live()
     }
 
     pub fn scrobble_row(&self, id: u64) -> Option<Scrobble> {
@@ -1306,8 +1380,8 @@ impl Library {
     }
 
     pub fn scrobbled(&self, ids: &[u64]) {
-        for id in ids {
-            let _ = self.container.delete::<Scrobble>(*id);
+        if let Err(e) = self.container.delete_all::<Scrobble>(ids.iter().copied()) {
+            error!("could not drop the sent scrobbles: {e}");
         }
     }
 
@@ -1687,6 +1761,139 @@ mod tests {
         assert_eq!(lib.pending_scrobbles().ids_untracked().len(), 1);
         lib.delete_playlist(id);
         assert!(lib.playlist(id).is_none());
+    }
+
+    #[test]
+    fn a_refreshed_station_keeps_the_listeners_columns() {
+        let lib = Library::in_memory();
+        let station = |votes: i64| Station {
+            id: station_id("s1"),
+            uuid: "s1".into(),
+            name: "Jazz".into(),
+            votes,
+            ..Default::default()
+        };
+        let id = lib.remember_station(&station(3));
+        lib.toggle_favorite_station(&station(3));
+        lib.touch_station(&station(3));
+        let before = lib.station(id).unwrap();
+        assert!(before.favorite);
+        assert_eq!(before.play_count, 1);
+
+        let mut renamed = station(9);
+        renamed.name = "Jazz FM".into();
+        lib.remember_station(&renamed);
+        let after = lib.station(id).unwrap();
+        assert_eq!((after.name.as_str(), after.votes), ("Jazz FM", 9));
+        assert_eq!(
+            (after.favorite, after.play_count, after.added),
+            (true, 1, before.added),
+            "the index refresh leaves the listener's columns alone"
+        );
+    }
+
+    #[test]
+    fn a_feed_refresh_keeps_progress_and_counts_only_new_episodes() {
+        let lib = Library::in_memory();
+        let podcast = lib.subscribe(Podcast {
+            id: podcast_id("feed"),
+            feed: "feed".into(),
+            title: "Show".into(),
+            ..Default::default()
+        });
+        let episode = |guid: &str, duration: f64| Episode {
+            id: episode_id("feed", guid),
+            podcast,
+            guid: guid.into(),
+            title: format!("Episode {guid}"),
+            duration,
+            ..Default::default()
+        };
+        assert_eq!(
+            lib.merge_episodes(podcast, vec![episode("1", 60.0), episode("2", 90.0)]),
+            2
+        );
+        let one = episode_id("feed", "1");
+        lib.set_episode_position(one, 30.0, Some(true));
+
+        let mut retitled = episode("1", 0.0);
+        retitled.title = "Episode one".into();
+        assert_eq!(
+            lib.merge_episodes(podcast, vec![retitled, episode("3", 10.0)]),
+            1
+        );
+        let kept = lib.episode(one).unwrap();
+        assert_eq!(kept.title, "Episode one");
+        assert_eq!(
+            (kept.position, kept.played, kept.duration),
+            (30.0, true, 60.0),
+            "progress survives, and a missing duration does not erase the known one"
+        );
+        assert_eq!(lib.podcast(podcast).unwrap().episodes, 3);
+
+        lib.mark_podcast_played(podcast);
+        assert!(
+            lib.podcast_episodes_query(podcast)
+                .try_collect()
+                .unwrap()
+                .iter()
+                .all(|e| e.played && e.position == 0.0)
+        );
+        lib.unsubscribe(podcast);
+        assert_eq!(lib.container.table_count::<Episode>().unwrap(), 0);
+        assert!(lib.podcast(podcast).is_none());
+    }
+
+    #[test]
+    fn history_keeps_the_newest_plays() {
+        let lib = Library::in_memory();
+        for i in 0..(HISTORY_CAP as u64 + 5) {
+            lib.container.insert(Track {
+                id: i + 1,
+                title: format!("T{i}"),
+                ..Default::default()
+            });
+            lib.touch_track(i + 1);
+        }
+        lib.container.save().unwrap();
+        assert_eq!(
+            lib.container.table_count::<History>().unwrap(),
+            HISTORY_CAP as u64
+        );
+        // Playing a track again moves its row instead of adding one.
+        lib.touch_track(HISTORY_CAP as u64 + 5);
+        lib.container.save().unwrap();
+        assert_eq!(
+            lib.container.table_count::<History>().unwrap(),
+            HISTORY_CAP as u64
+        );
+        lib.clear_history();
+        lib.container.save().unwrap();
+        assert_eq!(lib.container.table_count::<History>().unwrap(), 0);
+    }
+
+    #[test]
+    fn removing_a_folder_takes_its_tracks_and_their_playlist_entries() {
+        let lib = Library::in_memory();
+        let playlist = lib.create_playlist("Mix");
+        for (id, folder) in [(1, 10), (2, 10), (3, 20)] {
+            lib.container.insert(Track {
+                id,
+                folder,
+                title: format!("T{id}"),
+                ..Default::default()
+            });
+        }
+        lib.container.insert(Folder {
+            id: 10,
+            ..Default::default()
+        });
+        lib.add_to_playlist(playlist, &[1, 3, 2]);
+        lib.remove_folder(10);
+        lib.container.save().unwrap();
+        assert_eq!(lib.playlist_tracks(playlist), vec![3]);
+        assert_eq!(lib.container.table_count::<Track>().unwrap(), 1);
+        assert!(lib.container.get::<Folder>(10u64).is_none());
     }
 
     /// The pages read section sizes through queries they hold (a query the container no longer

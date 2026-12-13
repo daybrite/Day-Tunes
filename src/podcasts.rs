@@ -1146,7 +1146,7 @@ impl Podcasts {
     pub fn refresh_all(&'static self) {
         let lib = crate::App::app().library;
         self.last_error.set(None);
-        for id in crate::library::Library::ids_of(&lib.podcasts()) {
+        for id in crate::library::Library::keys(lib.podcasts_query()) {
             self.refresh(id);
         }
     }

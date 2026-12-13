@@ -504,10 +504,7 @@ impl Scrobbling {
             return;
         };
         let lib = crate::App::app().library;
-        let ids: Vec<u64> = Library::ids_of(&lib.pending_scrobbles())
-            .into_iter()
-            .take(50)
-            .collect();
+        let ids: Vec<u64> = Library::keys(lib.pending_scrobbles_query().limit(50));
         if ids.is_empty() {
             return;
         }
@@ -533,7 +530,7 @@ impl Scrobbling {
                     self.last_result.set(Some(Ok(ids.len())));
                     self.busy.set(false);
                     // More waiting? Keep going.
-                    if !lib.pending_scrobbles().ids_untracked().is_empty() {
+                    if lib.pending_scrobbles_query().exists().unwrap_or(false) {
                         self.flush();
                     }
                 }
