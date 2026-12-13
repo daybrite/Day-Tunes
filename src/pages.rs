@@ -2040,10 +2040,13 @@ fn playlist_pane(scene: Scene, app: App, place: Place, id: u64) -> impl Piece {
             }
         });
     }
+    // Held for the pane's life: the container keeps a query only while something holds it, so
+    // one built inside the closure would go quiet after its first run.
+    let empty_entries = lib.playlist_entries(id);
     let pane = column((
         header,
         when(
-            move || lib.playlist_entries(id).count() == 0,
+            move || empty_entries.count() == 0,
             move || {
                 label(res::str::playlist_empty())
                     .secondary()
@@ -2375,6 +2378,9 @@ fn stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
     let recents = lib.recent_stations();
     let fav_count = favorites.clone();
     let rec_count = recents.clone();
+    // The section sizes read held queries too: one built inside the closure would go quiet.
+    let fav_rows = favorites.clone();
+    let rec_rows = recents.clone();
     column((
         when(
             move || fav_count.count() == 0 && rec_count.count() == 0,
@@ -2406,7 +2412,7 @@ fn stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
             move || heading(res::str::stations_favorites()),
         ),
         switch(
-            move || lib.favorite_stations().count().min(6),
+            move || fav_rows.count().min(6),
             move |n: &usize| match n {
                 0 => column(()).any(),
                 n => station_query_list(
@@ -2425,7 +2431,7 @@ fn stations_pane(scene: Scene, app: App, place: Place) -> impl Piece {
             move || heading(res::str::stations_recent()),
         ),
         switch(
-            move || lib.recent_stations().count().min(6),
+            move || rec_rows.count().min(6),
             move |n: &usize| match n {
                 0 => column(()).any(),
                 n => station_query_list(
@@ -5265,11 +5271,10 @@ fn playlists_list(scene: Scene, app: App) -> impl Piece {
         list(
             lib.playlists.clone(),
             move |slot: ModelSlot<library::Playlist>| {
+                // Held by the row's subtitle: a query built inside the closure would go quiet.
+                let entries = lib.playlist_entries(slot.key());
                 list_item(move || playlist_name(&slot.name().read()))
-                    .subtitle(move || {
-                        res::str::track_count(lib.playlist_entries(slot.key()).count() as f64)
-                            .format()
-                    })
+                    .subtitle(move || res::str::track_count(entries.count() as f64).format())
                     .icon(res::vectors::nav_playlist)
                     .icon_tint(Color::hex(0xFB8C00))
                     .context_menu(move || {
@@ -5502,6 +5507,8 @@ fn percent_decode(s: &str) -> String {
 
 fn podcasts_tab(scene: Scene, app: App) -> impl Piece {
     let lib = app.library;
+    // Held for the tab's life: a query built inside the size closure would go quiet.
+    let shows = lib.podcasts();
     let root = column((
         {
             let rows: Vec<(PodRoute, LocalizedText, day::VectorName)> = vec![
@@ -5540,7 +5547,7 @@ fn podcasts_tab(scene: Scene, app: App) -> impl Piece {
         },
         heading(res::str::nav_shows()),
         switch(
-            move || lib.podcasts().count().min(4),
+            move || shows.count().min(4),
             move |n: &usize| {
                 // No shows yet: room for the empty state's line and its two buttons.
                 let height = if *n == 0 { 150.0 } else { 64.0 * *n as f64 };
@@ -5939,11 +5946,15 @@ pub fn scrobbling_group(app: App) -> Group_ {
             .id(day::id!(pref_scrobble_podcasts)),
         )
         .row(
-            rows::info(res::str::settings_pending(), move || {
-                let pending = app.library.pending_scrobbles().count();
-                match s.last_result.get() {
-                    Some(Err(e)) => format!("{pending} · {e}"),
-                    _ => pending.to_string(),
+            rows::info(res::str::settings_pending(), {
+                // Held for the row's life: a query built inside the closure would go quiet.
+                let pending_scrobbles = app.library.pending_scrobbles();
+                move || {
+                    let pending = pending_scrobbles.count();
+                    match s.last_result.get() {
+                        Some(Err(e)) => format!("{pending} · {e}"),
+                        _ => pending.to_string(),
+                    }
                 }
             })
             .id(day::id!(pref_pending)),

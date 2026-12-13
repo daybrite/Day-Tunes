@@ -1688,4 +1688,36 @@ mod tests {
         lib.delete_playlist(id);
         assert!(lib.playlist(id).is_none());
     }
+
+    /// The pages read section sizes through queries they hold (a query the container no longer
+    /// sees held goes quiet), so a count read in a reactive closure follows later writes.
+    #[test]
+    fn a_held_count_wakes_its_reader_when_rows_arrive() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let lib = Library::in_memory();
+        let playlist = lib.create_playlist("Evening");
+        let entries = lib.playlist_entries(playlist);
+        let favorites = lib.favorite_stations();
+        let seen = Rc::new(Cell::new((usize::MAX, usize::MAX)));
+        let (e, f, out) = (entries.clone(), favorites.clone(), seen.clone());
+        day::reactive::Effect::new(move || out.set((e.count(), f.count())));
+        assert_eq!(seen.get(), (0, 0));
+
+        lib.container.insert(Track {
+            id: 3,
+            title: "Three".into(),
+            ..Default::default()
+        });
+        lib.add_to_playlist(playlist, &[3]);
+        lib.toggle_favorite_station(&Station {
+            uuid: "uuid-1".into(),
+            name: "One".into(),
+            ..Default::default()
+        });
+        // The requery lands at the end of the turn, and the version bump drains on the next.
+        day::reactive::flush_sync();
+        day::reactive::flush_sync();
+        assert_eq!(seen.get(), (1, 1));
+    }
 }
