@@ -8,13 +8,16 @@
 //! row it already has rather than making a second one.
 //!
 //! The scanner walks library folders on a worker thread, reads each file's tags through
-//! `day_piece_media::tags`, and hands the rows back to the UI thread in batches. Album and
-//! artist lists are GROUP BY queries over the tracks table, recomputed when the library's
-//! `generation` ticks.
+//! `day_piece_media::tags`, and hands the rows back to the UI thread in batches. The album,
+//! artist and genre lists are live GROUP BY reads over the tracks table: each batch that lands
+//! re-reads them, and the lists redraw only when a summary changed.
 
 use day::prelude::*;
 use day_persistence::prelude::*;
-use day_persistence::{DbError, Fetch, ModelContainer, Query, QueryBuilder, Sqlite, Value};
+use day_persistence::{
+    CountQuery, DbError, Fetch, FromRow, LiveRows, ModelContainer, Query, QueryBuilder, Row,
+    Sqlite, Value,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::path::PathBuf;
@@ -301,6 +304,7 @@ pub fn now_secs() -> i64 {
 // --- grouped views ----------------------------------------------------------------------------
 
 /// One row of the Albums, Artists, or Genres list: a group of tracks and a few facts about it.
+/// Read from a GROUP BY whose columns follow the fields in order (see [`ALBUMS`]).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Group {
     /// `album_key` / `artist_key` / the genre text.
@@ -315,18 +319,54 @@ pub struct Group {
     pub duration: f64,
 }
 
+/// A NULL key column marks a genre row, whose key is the hash of its folded name (genres have
+/// no key column of their own).
+impl FromRow for Group {
+    fn from_row(row: &dyn Row) -> Result<Group, DbError> {
+        let (key, name, subtitle, tracks, year, artwork, duration) =
+            <(Option<u64>, String, String, i64, i64, String, f64)>::from_row(row)?;
+        Ok(Group {
+            key: key.unwrap_or_else(|| hash(name.to_lowercase().as_bytes())),
+            name,
+            subtitle,
+            tracks,
+            year,
+            artwork,
+            duration,
+        })
+    }
+}
+
+/// Every album, by album artist, year and title.
+const ALBUMS: &str = "SELECT album_key, MIN(album), MIN(album_artist), COUNT(*), MIN(year), \
+                      MAX(artwork), SUM(duration) FROM tracks GROUP BY album_key \
+                      ORDER BY LOWER(MIN(album_artist)), MIN(year), LOWER(MIN(album))";
+
+/// Every artist, by name; the subtitle is the album count.
+const ARTISTS: &str = "SELECT artist_key, MIN(artist), CAST(COUNT(DISTINCT album_key) AS TEXT), \
+                       COUNT(*), 0, MAX(artwork), SUM(duration) FROM tracks GROUP BY artist_key \
+                       ORDER BY LOWER(MIN(artist))";
+
+/// Every genre, case folded, by name.
+const GENRES: &str = "SELECT NULL, MIN(genre), '', COUNT(*), 0, MAX(artwork), SUM(duration) \
+                      FROM tracks WHERE genre <> '' GROUP BY LOWER(genre) ORDER BY LOWER(genre)";
+
+/// The albums one artist appears on, by year and title.
+const ARTIST_ALBUMS: &str = "SELECT album_key, MIN(album), MIN(album_artist), COUNT(*), \
+                             MIN(year), MAX(artwork), SUM(duration) FROM tracks \
+                             WHERE artist_key = ? GROUP BY album_key \
+                             ORDER BY MIN(year), LOWER(MIN(album))";
+
 /// How many recently played rows the history keeps.
 const HISTORY_CAP: usize = 200;
 
 /// The one container, and the live summaries the sidebar and lists read.
 pub struct Library {
     pub container: ModelContainer,
-    /// Bumped after every scan, import or removal; the grouped views recompute on it.
-    pub generation: Signal<u64>,
-    pub track_count: Signal<i64>,
-    pub albums: Signal<Vec<Group>>,
-    pub artists: Signal<Vec<Group>>,
-    pub genres: Signal<Vec<Group>>,
+    pub track_count: CountQuery<Track>,
+    pub albums: LiveRows<Group>,
+    pub artists: LiveRows<Group>,
+    pub genres: LiveRows<Group>,
     /// What the scanner is doing (`None` when idle).
     pub scanning: Signal<Option<ScanProgress>>,
     /// A standing query over the playlists, sidebar order.
@@ -388,98 +428,18 @@ impl Library {
             .query::<Station>()
             .filter(Station::favorite().eq(true))
             .live();
-        let lib = Library {
+        let tables = &["tracks"];
+        Ok(Library {
+            track_count: container.query::<Track>().live_count(),
+            albums: container.live_rows(ALBUMS, Vec::new(), tables),
+            artists: container.live_rows(ARTISTS, Vec::new(), tables),
+            genres: container.live_rows(GENRES, Vec::new(), tables),
             container,
-            generation: Signal::new(0),
-            track_count: Signal::new(0),
-            albums: Signal::new(Vec::new()),
-            artists: Signal::new(Vec::new()),
-            genres: Signal::new(Vec::new()),
             scanning: Signal::new(None),
             playlists,
             favorites,
             files: files_root(),
-        };
-        lib.refresh_groups();
-        Ok(lib)
-    }
-
-    /// Recompute the grouped views and the count: three GROUP BYs, run after every change to
-    /// the tracks table.
-    pub fn refresh_groups(&self) {
-        let result = self
-            .container
-            .with_connection(|conn| -> Result<_, DbError> {
-                let mut count = 0i64;
-                conn.query("SELECT COUNT(*) FROM tracks", &[], &mut |row| {
-                    count = row.get(0).as_int().unwrap_or(0)
-                })?;
-                let mut albums = Vec::new();
-                conn.query(
-                    "SELECT album_key, MIN(album), MIN(album_artist), COUNT(*), MIN(year), \
-                     MAX(artwork), SUM(duration) FROM tracks GROUP BY album_key \
-                     ORDER BY LOWER(MIN(album_artist)), MIN(year), LOWER(MIN(album))",
-                    &[],
-                    &mut |row| {
-                        albums.push(Group {
-                            key: row.get(0).as_int().unwrap_or(0) as u64,
-                            name: text(&row.get(1)),
-                            subtitle: text(&row.get(2)),
-                            tracks: row.get(3).as_int().unwrap_or(0),
-                            year: row.get(4).as_int().unwrap_or(0),
-                            artwork: text(&row.get(5)),
-                            duration: row.get(6).as_real().unwrap_or(0.0),
-                        })
-                    },
-                )?;
-                let mut artists = Vec::new();
-                conn.query(
-                    "SELECT artist_key, MIN(artist), COUNT(*), COUNT(DISTINCT album_key), \
-                     MAX(artwork), SUM(duration) FROM tracks GROUP BY artist_key \
-                     ORDER BY LOWER(MIN(artist))",
-                    &[],
-                    &mut |row| {
-                        artists.push(Group {
-                            key: row.get(0).as_int().unwrap_or(0) as u64,
-                            name: text(&row.get(1)),
-                            subtitle: row.get(3).as_int().unwrap_or(0).to_string(),
-                            tracks: row.get(2).as_int().unwrap_or(0),
-                            year: 0,
-                            artwork: text(&row.get(4)),
-                            duration: row.get(5).as_real().unwrap_or(0.0),
-                        })
-                    },
-                )?;
-                let mut genres = Vec::new();
-                conn.query(
-                    "SELECT genre, COUNT(*), MAX(artwork), SUM(duration) FROM tracks \
-                     WHERE genre <> '' GROUP BY LOWER(genre) ORDER BY LOWER(genre)",
-                    &[],
-                    &mut |row| {
-                        let name = text(&row.get(0));
-                        genres.push(Group {
-                            key: hash(name.to_lowercase().as_bytes()),
-                            name,
-                            subtitle: String::new(),
-                            tracks: row.get(1).as_int().unwrap_or(0),
-                            year: 0,
-                            artwork: text(&row.get(2)),
-                            duration: row.get(3).as_real().unwrap_or(0.0),
-                        })
-                    },
-                )?;
-                Ok((count, albums, artists, genres))
-            });
-        match result {
-            Ok((count, albums, artists, genres)) => {
-                self.track_count.set(count);
-                self.albums.set(albums);
-                self.artists.set(artists);
-                self.genres.set(genres);
-                self.generation.update(|g| *g += 1);
-            }
-            Err(e) => error!("library summary failed: {e}"),
-        }
+        })
     }
 
     // --- tracks -----------------------------------------------------------------------------
@@ -569,29 +529,14 @@ impl Library {
             .live()
     }
 
-    /// The albums an artist appears on.
+    /// The albums an artist appears on. A read failure is logged and reads as empty.
     pub fn artist_albums(&self, key: u64) -> Vec<Group> {
-        let mut out = Vec::new();
-        let _ = self.container.with_connection(|conn| {
-            conn.query(
-                "SELECT album_key, MIN(album), MIN(album_artist), COUNT(*), MIN(year), MAX(artwork), \
-                 SUM(duration) FROM tracks WHERE artist_key = ? GROUP BY album_key \
-                 ORDER BY MIN(year), LOWER(MIN(album))",
-                &[Value::Int(key as i64)],
-                &mut |row| {
-                    out.push(Group {
-                        key: row.get(0).as_int().unwrap_or(0) as u64,
-                        name: text(&row.get(1)),
-                        subtitle: text(&row.get(2)),
-                        tracks: row.get(3).as_int().unwrap_or(0),
-                        year: row.get(4).as_int().unwrap_or(0),
-                        artwork: text(&row.get(5)),
-                        duration: row.get(6).as_real().unwrap_or(0.0),
-                    })
-                },
-            )
-        });
-        out
+        self.container
+            .query_rows(ARTIST_ALBUMS, &[Value::Int(key as i64)])
+            .unwrap_or_else(|e| {
+                error!("could not read the artist's albums: {e}");
+                Vec::new()
+            })
     }
 
     /// The tracks of one genre.
@@ -685,7 +630,6 @@ impl Library {
         if let Err(e) = removed {
             error!("could not remove the folder: {e}");
         }
-        self.refresh_groups();
     }
 
     /// Remove one track and its playlist entries. The file itself stays where it is, unless it
@@ -796,7 +740,6 @@ impl Library {
                     f.tracks().write(total_seen as i64);
                 }
                 lib.scanning.set(None);
-                lib.refresh_groups();
                 info!("scanned {total_seen} files, {added} new");
             });
         });
@@ -869,7 +812,6 @@ impl Library {
                     lib.container.insert(row);
                 }
                 lib.scanning.set(None);
-                lib.refresh_groups();
                 info!("imported {n} files");
             });
         });
@@ -1481,11 +1423,6 @@ fn rand_salt() -> u64 {
     n ^ (n >> 29)
 }
 
-/// A row cell as text; `NULL` and non-text read empty.
-fn text(v: &Value) -> String {
-    v.as_text().unwrap_or_default().to_string()
-}
-
 /// How the Songs list is ordered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TrackSort {
@@ -1743,6 +1680,68 @@ mod tests {
         }
     }
 
+    fn song(id: u64, artist: &str, album: &str, genre: &str, year: i64) -> Track {
+        Track {
+            id,
+            title: format!("Song {id}"),
+            artist: artist.into(),
+            album: album.into(),
+            album_artist: artist.into(),
+            genre: genre.into(),
+            year,
+            duration: 60.0,
+            album_key: hash(format!("{artist}{album}").to_lowercase().as_bytes()),
+            artist_key: hash(artist.to_lowercase().as_bytes()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_grouped_views_follow_the_tracks_table() {
+        let lib = Library::in_memory();
+        assert!(lib.albums.get_untracked().is_empty());
+        lib.container
+            .insert(song(1, "Basie", "Atomic", "Jazz", 1957));
+        lib.container
+            .insert(song(2, "Basie", "Atomic", "jazz", 1957));
+        lib.container
+            .insert(song(3, "Basie", "Chairman", "Swing", 1959));
+        lib.container
+            .insert(song(4, "Adderley", "Somethin' Else", "Jazz", 1958));
+        lib.container.save().expect("save");
+
+        let albums = lib.albums.get_untracked();
+        let names: Vec<&str> = albums.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Somethin' Else", "Atomic", "Chairman"]);
+        assert_eq!((albums[1].tracks, albums[1].duration), (2, 120.0));
+        let artists = lib.artists.get_untracked();
+        assert_eq!(artists[1].name, "Basie");
+        assert_eq!((artists[1].subtitle.as_str(), artists[1].tracks), ("2", 3));
+        let genres = lib.genres.get_untracked();
+        let genre_names: Vec<(&str, i64)> =
+            genres.iter().map(|g| (g.name.as_str(), g.tracks)).collect();
+        assert_eq!(genre_names, [("Jazz", 3), ("Swing", 1)]);
+        assert_eq!(
+            genres[0].key,
+            hash(b"jazz"),
+            "a genre's key is its folded name"
+        );
+        assert_eq!(lib.genre(hash(b"jazz")).map(|g| g.tracks), Some(3));
+        assert_eq!(lib.track_count.get_untracked(), 4);
+
+        let basie = hash(b"basie");
+        let years: Vec<i64> = lib.artist_albums(basie).iter().map(|g| g.year).collect();
+        assert_eq!(years, [1957, 1959]);
+
+        // A removal is a write through the container: the summaries follow it.
+        lib.remove_track(3);
+        lib.container.save().expect("save");
+        assert_eq!(lib.albums.get_untracked().len(), 2);
+        assert_eq!(lib.genres.get_untracked().len(), 1);
+        assert_eq!(lib.artist(basie).map(|g| g.subtitle), Some("1".into()));
+        assert_eq!(lib.track_count.get_untracked(), 3);
+    }
+
     #[test]
     fn an_in_memory_library_round_trips_rows() {
         let lib = Library::in_memory();
@@ -1755,7 +1754,6 @@ mod tests {
         });
         lib.add_to_playlist(id, &[7, 7]);
         assert_eq!(lib.playlist_tracks(id), vec![7, 7]);
-        lib.refresh_groups();
         assert_eq!(lib.track_count.get_untracked(), 1);
         lib.queue_scrobble("A", "T", "", 100.0, 5);
         assert_eq!(lib.pending_scrobbles().ids_untracked().len(), 1);

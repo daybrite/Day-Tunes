@@ -1261,7 +1261,6 @@ fn remove_track(app: App, id: u64) {
                 app.transport.stop();
             }
             app.library.remove_track(id);
-            app.library.refresh_groups();
             if let Some(scene) = Scene::focused()
                 && scene.detail.get_untracked() == Some(Detail::Track(id))
             {
@@ -5645,7 +5644,7 @@ pub fn library_group(app: App) -> Group_ {
         .subtitle(move || res::str::track_count(lib.track_count.get() as f64).format())
         .row(
             rows::info(res::str::settings_tracks(), move || {
-                grouped(lib.track_count.get())
+                grouped(lib.track_count.get() as i64)
             })
             .id(day::id!(pref_tracks)),
         );
