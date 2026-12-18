@@ -24,8 +24,9 @@ The launch prints the checkout location so you can open the code and change it.
 - **Up Next.** Play an album, a playlist, a search, or a station list, and step through it.
   Shuffle, repeat, play next, add to the queue, and drag the queue into the order you want.
 - **Internet radio.** Browse the community-run [Radio Browser](https://www.radio-browser.info)
-  index by top stations, trending, country, tag or language, and search it by name. Keep the
-  stations you like; the ones you play are remembered. The stream's own song title shows while
+  index by top stations, trending, country, tag or language, and search it by name. Use the
+  heart button to add or remove a favorite. It exposes the current selection and the
+  next action to assistive technology. The app remembers stations you play. The stream's own song title shows while
   it plays. The index is one implementation of a small trait, so another directory can take
   its place, and Settings lets you name a mirror of your own.
 - **Podcasts.** Discover shows from the Apple Podcasts chart and search, or add any feed by

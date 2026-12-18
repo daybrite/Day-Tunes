@@ -2674,17 +2674,25 @@ fn heart(
 ) -> impl Piece {
     let lib = app.library;
     let favorite = move || lib.is_favorite_station(id());
-    column((vector(move || {
+    button(move || {
+        if favorite() {
+            res::str::cmd_unfavorite()
+        } else {
+            res::str::cmd_favorite()
+        }
+    })
+    .image(move || {
         if favorite() {
             res::vectors::heart_fill
         } else {
             res::vectors::heart
         }
     })
-    .tint(move || if favorite() { ACCENT } else { GREY })
-    .frame(20.0, 20.0),))
-    .padding(6.0)
-    .on_tap(move || lib.toggle_favorite_station(&station()))
+    .icon_tint(move || if favorite() { ACCENT } else { GREY })
+    .icon_only()
+    .plain()
+    .selected(favorite)
+    .action(move || lib.toggle_favorite_station(&station()))
     .id_of(move || day::id!(station_heart, id()))
 }
 
