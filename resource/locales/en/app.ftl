@@ -45,6 +45,8 @@ cmd_previous = Previous
 cmd_shuffle = Shuffle
 cmd_shuffle_all = Shuffle All
 cmd_repeat = Repeat
+cmd_back_15 = Back 15 Seconds
+cmd_forward_30 = Forward 30 Seconds
 cmd_volume_up = Volume Up
 cmd_volume_down = Volume Down
 cmd_find = Find
@@ -205,6 +207,14 @@ state_ended = Ended
 state_error = Could not play: { $reason }
 playing_nothing = Nothing playing
 playing_pick = Pick a song, a station, or an episode.
+# Spoken by a screen reader: the repeat button's state, the seek slider's value, the speed
+# buttons' group, and what tapping the mini player does.
+repeat_off = Off
+repeat_all = All
+repeat_one = One
+position_of = { $position } of { $duration }
+playback_speed = Playback Speed
+open_now_playing_hint = Shows Now Playing.
 
 # Podcasts.
 search_podcasts = Search podcasts
@@ -217,6 +227,8 @@ episode_count = { $count ->
    *[other] { $count } episodes
 }
 episode_played = Played
+episode_unplayed = Unplayed
+episode_downloaded = Downloaded
 episode_resume_at = Resume at { $time }
 downloading = Downloading…
 refreshing = Refreshing…
@@ -285,3 +297,6 @@ volume = Volume
 playback_position = Playback Position
 sort_ascending = { $column } ↑
 sort_descending = { $column } ↓
+# Spoken after a sorted column's name, in place of its arrow.
+sort_order_ascending = Ascending
+sort_order_descending = Descending

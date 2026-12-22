@@ -432,7 +432,7 @@ pub fn desktop_shell(scene: Scene, prefs: Prefs, primary: bool) -> impl Piece {
                         res::str::cmd_inspector(),
                         scene.inspector_visible,
                     )
-                    .icon(Symbol::Info)
+                    .icon(crate::res::vectors::info_circle.symbol())
                     .tooltip(res::str::cmd_inspector())
                     .enabled(!matches!(
                         scene.section.get(),
@@ -629,7 +629,10 @@ fn empty_detail(app: App, section: Section, no_tracks: bool) -> impl Piece {
         );
     column((
         spacer(),
-        vector(glyph).tint(tinted(GREY, 0.6)).frame(64.0, 64.0),
+        vector(glyph)
+            .tint(tinted(GREY, 0.6))
+            .decorative()
+            .frame(64.0, 64.0),
         label(text)
             .font(Font::Title3)
             .secondary()
@@ -682,6 +685,7 @@ fn detail_page(app: App, scene: Scene, detail: Detail, place: Place) -> AnyPiece
 // --- artwork --------------------------------------------------------------------------------------
 
 /// A picture at `size`, rounded; the placeholder glyph until it loads, or forever.
+/// Hidden from assistive technology: every caller shows the title the art belongs to.
 pub fn art_piece(art: Art, size: f64, radius: f64, glyph: day::VectorName) -> impl Piece {
     let bytes: Signal<Option<Arc<Vec<u8>>>> = Signal::new(None);
     let placeholder = tinted(GREY, 0.18);
@@ -689,6 +693,7 @@ pub fn art_piece(art: Art, size: f64, radius: f64, glyph: day::VectorName) -> im
         // A stack centers the glyph on both axes of the square; a column would pin it to the top.
         Art::None => zstack((vector(glyph)
             .tint(tinted(GREY, 0.7))
+            .decorative()
             .frame(size * 0.45, size * 0.45),))
         .frame(size, size)
         .background(placeholder)
@@ -705,6 +710,7 @@ pub fn art_piece(art: Art, size: f64, radius: f64, glyph: day::VectorName) -> im
             async_image(bytes)
                 .rounded(radius)
                 .placeholder_color(placeholder)
+                .a11y(|a| a.decorative())
                 .frame(size, size)
                 .any()
         }
@@ -715,6 +721,7 @@ pub fn art_piece(art: Art, size: f64, radius: f64, glyph: day::VectorName) -> im
             day::http_image(url)
                 .rounded(radius)
                 .placeholder_color(placeholder)
+                .a11y(|a| a.decorative())
                 .frame(size, size)
                 .any()
         }
@@ -822,7 +829,7 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
             let shuffle_query = shuffle_query.clone();
             let mut entries = vec![
                 toolbar_menu(day::id!(tb_sort), res::str::cmd_sort(), sort_entries(scene))
-                    .icon(Symbol::Sort)
+                    .icon(crate::res::vectors::arrow_up_arrow_down.symbol())
                     .tooltip(res::str::cmd_sort()),
                 toolbar_button(day::id!(tb_shuffle_all), res::str::cmd_shuffle_all())
                     .image(res::vectors::shuffle)
@@ -851,7 +858,7 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
                                 .action(move || scene.song_table.set(false)),
                         ],
                     )
-                    .icon(Symbol::More),
+                    .icon(crate::res::vectors::ellipsis.symbol()),
                 );
             }
             entries
@@ -864,6 +871,7 @@ fn songs_pane(scene: Scene, app: App, place: Place) -> impl Piece {
 
 fn song_table_header(scene: Scene) -> impl Piece {
     let header = move |sort, title: LocalizedText, id| {
+        let name = title.clone();
         button(move || {
             let text = title.format();
             if scene.song_sort.get() == sort {
@@ -878,6 +886,18 @@ fn song_table_header(scene: Scene) -> impl Piece {
         })
         .plain()
         .compact()
+        // The arrow in the title says the order to the eye; say it in words.
+        .a11y(move |a| {
+            a.label(name).value(move || {
+                if scene.song_sort.get() != sort {
+                    String::new()
+                } else if scene.song_descending.get() {
+                    res::str::sort_order_descending().format()
+                } else {
+                    res::str::sort_order_ascending().format()
+                }
+            })
+        })
         .action(move || {
             if scene.song_sort.get_untracked() == sort {
                 scene.song_descending.update(|v| *v = !*v);
@@ -1041,7 +1061,17 @@ fn track_row(app: App, slot: ModelSlot<Track>, style: TrackRow) -> impl Piece {
     });
     match style {
         TrackRow::Table => row((
-            title.grow(Dimension::Width.weight(2.0)),
+            title
+                .a11y(move |a| {
+                    a.value(move || {
+                        if is_on() {
+                            res::str::nav_playing().format()
+                        } else {
+                            String::new()
+                        }
+                    })
+                })
+                .grow(Dimension::Width.weight(2.0)),
             label(move || artist_or_unknown(&slot.artist().read()))
                 .single_line()
                 .secondary()
@@ -1153,6 +1183,7 @@ fn playing_mark(on: impl Fn() -> bool + Copy + 'static) -> impl Piece {
     when(on, || {
         vector(res::vectors::now_playing)
             .tint(ACCENT)
+            .a11y(|a| a.label(res::str::nav_playing()))
             .frame(16.0, 16.0)
     })
 }
@@ -1349,16 +1380,18 @@ fn track_page(app: App, scene: Scene, id: u64) -> impl Piece {
                     .color(ACCENT)
                     .align(TextAlign::Center)
                     .on_tap(move || go_to(Detail::Artist(artist_key)))
+                    .a11y(|a| a.role(Role::Button))
                     .id(day::id!(track_artist)),
                 label(album_or_unknown(&t.album))
                     .font(Font::Subheadline)
                     .secondary()
                     .align(TextAlign::Center)
-                    .on_tap(move || go_to(Detail::Album(album_key))),
+                    .on_tap(move || go_to(Detail::Album(album_key)))
+                    .a11y(|a| a.role(Role::Button)),
                 row((
                     button(res::str::cmd_play())
                         .prominent()
-                        .icon(Symbol::Play)
+                        .icon(crate::res::vectors::play_fill.symbol())
                         .action(move || transport.play_items(play_ctx.clone(), start))
                         .id(day::id!(track_play)),
                     button(res::str::cmd_play_next())
@@ -1452,6 +1485,10 @@ fn album_grid(
                     .align(HAlign::Leading)
                     .width(tile_size)
                     .on_tap(move || place.open(scene, Detail::Album(key), Vec::new()))
+                    .a11y(move |a| {
+                        a.role(Role::Button)
+                            .label(move || album_or_unknown(&slot.field(|g| g.name.clone())))
+                    })
                     .context_menu(move || album_menu(app, key))
                     .id_of(move || day::id!(album_tile, slot.key()))
                     .any()
@@ -1573,6 +1610,7 @@ fn group_header(
             .color(ACCENT)
             .single_line()
             .on_tap(f)
+            .a11y(|a| a.role(Role::Button))
             .any(),
         None => label(subtitle)
             .font(Font::Headline)
@@ -1593,7 +1631,7 @@ fn group_header(
             row((
                 button(res::str::cmd_play())
                     .prominent()
-                    .icon(Symbol::Play)
+                    .icon(crate::res::vectors::play_fill.symbol())
                     .action(play)
                     .id(day::id!(group_play)),
                 button(res::str::cmd_shuffle())
@@ -1676,6 +1714,7 @@ fn artist_page(app: App, scene: Scene, place: Place, key: u64) -> impl Piece {
         .into_iter()
         .map(|a| {
             let k = a.key;
+            let name = album_or_unknown(&a.name);
             column((
                 art_piece(
                     crate::transport::art_for_key(app.library, &a.artwork),
@@ -1706,6 +1745,7 @@ fn artist_page(app: App, scene: Scene, place: Place, key: u64) -> impl Piece {
                     place.open(scene, Detail::Album(k), Vec::new())
                 }
             })
+            .a11y(move |b| b.role(Role::Button).label(name))
             .id(day::id!(artist_album, k))
             .any()
         })
@@ -2062,7 +2102,7 @@ fn playlist_pane(scene: Scene, app: App, place: Place, id: u64) -> impl Piece {
             let header_tracks = header_tracks.clone();
             vec![
                 toolbar_button(day::id!(tb_play_playlist), res::str::cmd_play())
-                    .icon(Symbol::Play)
+                    .icon(crate::res::vectors::play_fill.symbol())
                     .tooltip(res::str::cmd_play())
                     .action(move || {
                         t.play_items(header_tracks().into_iter().map(Item::Track).collect(), 0)
@@ -2077,7 +2117,7 @@ fn playlist_pane(scene: Scene, app: App, place: Place, id: u64) -> impl Piece {
                             .action(move || delete_playlist(app, id)),
                     ],
                 )
-                .icon(Symbol::More),
+                .icon(crate::res::vectors::ellipsis.symbol()),
             ]
         })
         .any()
@@ -2200,7 +2240,7 @@ fn history_list(scene: Scene, app: App, place: Place) -> impl Piece {
     .toolbar(move || {
         vec![
             toolbar_button(day::id!(tb_clear_history), res::str::cmd_clear_history())
-                .icon(Symbol::Delete)
+                .icon(crate::res::vectors::trash.symbol())
                 .tooltip(res::str::cmd_clear_history())
                 .action(move || lib.clear_history()),
         ]
@@ -2310,6 +2350,7 @@ fn queue_page() -> impl Piece {
             row((
                 label(res::str::queue_up_next())
                     .font(Font::Headline)
+                    .a11y(|a| a.role(Role::Heading(2)))
                     .grow(Dimension::Both),
                 label(move || res::str::queue_count(t.order.with(|o| o.len()) as f64).format())
                     .font(Font::Caption)
@@ -2630,6 +2671,7 @@ fn phone_stations(scene: Scene, app: App) -> impl Piece {
 fn heading(text: LocalizedText) -> impl Piece {
     label(text)
         .font(Font::Headline)
+        .a11y(|a| a.role(Role::Heading(2)))
         .aligned(Alignment::Leading)
         .grow(Dimension::Width)
         .padding(Insets::symmetric(16.0, 8.0))
@@ -3025,6 +3067,7 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
             label(title_case(&tag))
                 .font(Font::Caption)
                 .color(ACCENT)
+                .a11y(|a| a.role(Role::Button))
                 .padding(Insets::symmetric(10.0, 3.0))
                 .background(tinted(ACCENT, 0.14))
                 .corner_radius(Corner::CAPSULE)
@@ -3106,9 +3149,9 @@ fn station_page(app: App, scene: Scene, s: Station) -> impl Piece {
                     })
                     .icon(move || {
                         if t.is_current(Item::Station(id)) && t.is_active() {
-                            Symbol::Pause
+                            crate::res::vectors::pause_fill.symbol()
                         } else {
-                            Symbol::Play
+                            crate::res::vectors::play_fill.symbol()
                         }
                     })
                     .prominent()
@@ -3305,6 +3348,7 @@ fn episode_list(
                     move || !slot.played().read(),
                     || {
                         column(())
+                            .a11y(|a| a.role(Role::Image).label(res::str::episode_unplayed()))
                             .frame(8.0, 8.0)
                             .background(ACCENT)
                             .corner_radius(Corner::CAPSULE)
@@ -3368,6 +3412,9 @@ fn episode_progress(episode: impl Fn() -> Episode + Copy + 'static) -> impl Piec
                 let e = episode();
                 (e.position / e.duration.max(1.0)).clamp(0.0, 1.0)
             })
+            .a11y(move |a| {
+                a.label(move || res::str::episode_resume_at(clock(episode().position)).format())
+            })
             .frame(120.0, 4.0)
         },
     )
@@ -3383,6 +3430,7 @@ fn download_mark(app: App, id: impl Fn() -> u64 + Copy + 'static) -> impl Piece 
             || {
                 vector(res::vectors::downloaded)
                     .tint(GREY)
+                    .a11y(|a| a.label(res::str::episode_downloaded()))
                     .frame(18.0, 18.0)
             },
         ),
@@ -3403,6 +3451,7 @@ fn download_mark(app: App, id: impl Fn() -> u64 + Copy + 'static) -> impl Piece 
                         })
                         .unwrap_or(0.0)
                 })
+                .a11y(|a| a.label(res::str::downloading()))
                 .frame(40.0, 4.0)
             },
         ),
@@ -3496,6 +3545,7 @@ fn episode_page(app: App, scene: Scene, id: u64) -> impl Piece {
                     .color(ACCENT)
                     .align(TextAlign::Center)
                     .on_tap(move || go_to(Detail::Show(show_id)))
+                    .a11y(|a| a.role(Role::Button))
                     .id(day::id!(episode_show)),
                 label(meta)
                     .font(Font::Caption)
@@ -3525,9 +3575,9 @@ fn episode_page(app: App, scene: Scene, id: u64) -> impl Piece {
                     })
                     .icon(move || {
                         if t.is_current(Item::Episode(id)) && t.is_active() {
-                            Symbol::Pause
+                            crate::res::vectors::pause_fill.symbol()
                         } else {
-                            Symbol::Play
+                            crate::res::vectors::play_fill.symbol()
                         }
                     })
                     .prominent()
@@ -3706,11 +3756,11 @@ fn shows_pane(scene: Scene, app: App, place: Place) -> impl Piece {
         pane.toolbar(move || {
             vec![
                 toolbar_button(day::id!(tb_add_podcast), res::str::cmd_add_podcast())
-                    .icon(Symbol::Add)
+                    .icon(crate::res::vectors::plus.symbol())
                     .tooltip(res::str::cmd_add_podcast())
                     .action(move || add_podcast_by_url(app, scene)),
                 toolbar_button(day::id!(tb_refresh_shows), res::str::cmd_refresh())
-                    .icon(Symbol::Refresh)
+                    .icon(crate::res::vectors::arrow_clockwise.symbol())
                     .tooltip(res::str::cmd_refresh_podcasts())
                     .enabled(app.podcasts.refreshing.get() == 0)
                     .action(move || app.podcasts.refresh_all()),
@@ -3782,7 +3832,7 @@ fn show_page(app: App, scene: Scene, place: Place, id: u64) -> impl Piece {
             row((
                 button(res::str::cmd_play_latest())
                     .prominent()
-                    .icon(Symbol::Play)
+                    .icon(crate::res::vectors::play_fill.symbol())
                     .action(move || {
                         let ids = Library::ids_of(&play_ids);
                         if !ids.is_empty() {
@@ -3891,7 +3941,7 @@ fn discover_pane(scene: Scene, app: App, place: Place) -> impl Piece {
         pane.toolbar(move || {
             vec![
                 toolbar_button(day::id!(tb_add_podcast_url), res::str::cmd_add_podcast())
-                    .icon(Symbol::Add)
+                    .icon(crate::res::vectors::plus.symbol())
                     .tooltip(res::str::cmd_add_podcast())
                     .action(move || add_podcast_by_url(app, scene)),
             ]
@@ -3960,6 +4010,7 @@ fn directory_list(
                             || {
                                 vector(res::vectors::subscribed)
                                     .tint(ACCENT)
+                                    .a11y(|a| a.label(res::str::cmd_subscribed()))
                                     .frame(18.0, 18.0)
                             },
                         ),
@@ -4053,7 +4104,7 @@ fn preview_page(app: App, scene: Scene, place: Place, show: DirectoryShow) -> im
                     }
                 })
                 .prominent()
-                .icon(Symbol::Add)
+                .icon(crate::res::vectors::plus.symbol())
                 .action({
                     let feed = feed_url.clone();
                     move || {
@@ -4263,6 +4314,11 @@ fn player_bar(scene: Scene) -> impl Piece {
         .spacing(Space::S)
         .align(VAlign::Center)
         .on_tap(move || open_loaded(scene))
+        .a11y(move |a| {
+            a.role(Role::Button)
+                .label(move || now_title(t))
+                .value(move || now_subtitle(t))
+        })
         .width(300.0),
         // The transport, with the position under it.
         column((
@@ -4273,14 +4329,16 @@ fn player_bar(scene: Scene) -> impl Piece {
                     move || true,
                     move || t.set_shuffle(!t.shuffle.get_untracked()),
                     day::id!(bar_shuffle),
-                ),
+                )
+                .a11y(|a| a.label(res::str::cmd_shuffle())),
                 transport_glyph(
                     res::vectors::skip_previous,
                     26.0,
                     has,
                     move || t.previous(),
                     day::id!(bar_previous),
-                ),
+                )
+                .a11y(|a| a.label(res::str::cmd_previous())),
                 play_button(t, 44.0, day::id!(bar_play)),
                 transport_glyph(
                     res::vectors::skip_next,
@@ -4288,7 +4346,8 @@ fn player_bar(scene: Scene) -> impl Piece {
                     move || t.has_next(),
                     move || t.next(),
                     day::id!(bar_next),
-                ),
+                )
+                .a11y(|a| a.label(res::str::cmd_next())),
                 repeat_glyph(t, day::id!(bar_repeat)),
             ))
             .spacing(18.0)
@@ -4302,19 +4361,25 @@ fn player_bar(scene: Scene) -> impl Piece {
         row((
             vector(res::vectors::volume_down)
                 .tint(GREY)
+                .decorative()
                 .frame(18.0, 18.0),
             slider(t.volume)
                 .range(0.0..=1.0)
+                .a11y(|a| a.label(res::str::volume()))
                 .frame(110.0, 28.0)
                 .id(day::id!(bar_volume)),
-            vector(res::vectors::volume_up).tint(GREY).frame(18.0, 18.0),
+            vector(res::vectors::volume_up)
+                .tint(GREY)
+                .decorative()
+                .frame(18.0, 18.0),
             small_glyph(
                 res::vectors::nav_queue,
                 move || scene.section.get() == Section::Queue,
                 move || true,
                 move || scene.section.set(Section::Queue),
                 day::id!(bar_queue),
-            ),
+            )
+            .a11y(|a| a.label(res::str::nav_queue())),
         ))
         .spacing(Space::S)
         .align(VAlign::Center)
@@ -4356,6 +4421,11 @@ fn appkit_player_bar(scene: Scene) -> impl Piece {
         .align(VAlign::Center)
         .grow(Dimension::Width)
         .on_tap(move || open_loaded(scene))
+        .a11y(move |a| {
+            a.role(Role::Button)
+                .label(move || now_title(t))
+                .value(move || now_subtitle(t))
+        })
         .id(day::id!(bar_metadata))
     };
     let controls = move || {
@@ -4377,15 +4447,7 @@ fn appkit_player_bar(scene: Scene) -> impl Piece {
                     day::id!(bar_previous),
                 )
                 .a11y(|a| a.label(res::str::cmd_previous())),
-                play_button(t, 34.0, day::id!(bar_play)).a11y(move |a| {
-                    a.label(move || {
-                        if t.is_active() {
-                            res::str::cmd_pause().format()
-                        } else {
-                            res::str::cmd_play().format()
-                        }
-                    })
-                }),
+                play_button(t, 34.0, day::id!(bar_play)),
                 transport_glyph(
                     res::vectors::skip_next,
                     20.0,
@@ -4394,7 +4456,7 @@ fn appkit_player_bar(scene: Scene) -> impl Piece {
                     day::id!(bar_next),
                 )
                 .a11y(|a| a.label(res::str::cmd_next())),
-                repeat_glyph(t, day::id!(bar_repeat)).a11y(|a| a.label(res::str::cmd_repeat())),
+                repeat_glyph(t, day::id!(bar_repeat)),
             ))
             .spacing(10.0)
             .align(VAlign::Center),
@@ -4408,6 +4470,7 @@ fn appkit_player_bar(scene: Scene) -> impl Piece {
         row((
             vector(res::vectors::volume_down)
                 .tint(GREY)
+                .decorative()
                 .frame(16.0, 16.0),
             slider(t.volume)
                 .range(0.0..=1.0)
@@ -4478,7 +4541,10 @@ fn appkit_timeline(t: Transport) -> impl Piece {
                         .enabled(move || t.can_seek())
                         .height(18.0)
                         .grow(Dimension::Width)
-                        .a11y(|a| a.label(res::str::playback_position()))
+                        .a11y(move |a| {
+                            a.label(res::str::playback_position())
+                                .value(move || position_text(t))
+                        })
                         .id(day::id!(bar_seek)),
                     label(move || clock(t.loaded.with(|l| l.as_ref().map_or(0.0, |l| l.duration))))
                         .font(Font::Caption2)
@@ -4581,6 +4647,15 @@ fn play_button(t: Transport, size: f64, id: day::ElementId) -> impl Piece {
     .background(move || if has() { ACCENT } else { tinted(ACCENT, 0.4) })
     .corner_radius(Corner::CAPSULE)
     .on_tap(move || t.toggle())
+    .a11y(move |a| {
+        a.role(Role::Button).label(move || {
+            if t.is_active() {
+                res::str::cmd_pause().format()
+            } else {
+                res::str::cmd_play().format()
+            }
+        })
+    })
     .id(id)
 }
 
@@ -4602,6 +4677,7 @@ fn transport_glyph(
         .frame(size, size),))
     .padding(6.0)
     .on_tap(action)
+    .a11y(|a| a.role(Role::Button))
     .id(id)
 }
 
@@ -4626,6 +4702,7 @@ fn small_glyph(
         .frame(18.0, 18.0),))
     .padding(6.0)
     .on_tap(action)
+    .a11y(move |a| a.role(Role::Button).selected(on))
     .id(id)
 }
 
@@ -4644,6 +4721,15 @@ fn repeat_glyph(t: Transport, id: day::ElementId) -> impl Piece {
     .frame(18.0, 18.0),))
     .padding(6.0)
     .on_tap(move || t.cycle_repeat())
+    .a11y(move |a| {
+        a.role(Role::Button)
+            .label(res::str::cmd_repeat())
+            .value(move || match t.repeat.get() {
+                Repeat::Off => res::str::repeat_off().format(),
+                Repeat::All => res::str::repeat_all().format(),
+                Repeat::One => res::str::repeat_one().format(),
+            })
+    })
     .id(id)
 }
 
@@ -4681,6 +4767,10 @@ fn seek_row(t: Transport, width: f64) -> impl Piece {
                 slider(ScrubBinding(t))
                     .range(0.0..=1.0)
                     .enabled(move || t.can_seek() && duration() > 0.0)
+                    .a11y(move |a| {
+                        a.label(res::str::playback_position())
+                            .value(move || position_text(t))
+                    })
                     .frame(width - 100.0, slider_height())
                     .id(day::id!(bar_seek))
             },
@@ -4709,6 +4799,18 @@ fn seek_row(t: Transport, width: f64) -> impl Piece {
     ))
     .spacing(Space::XS)
     .align(VAlign::Center)
+}
+
+/// The seek slider's spoken value: the position and the length as clock times, where the
+/// slider alone would say a percentage.
+fn position_text(t: Transport) -> String {
+    let duration = t.loaded.with(|l| l.as_ref().map_or(0.0, |l| l.duration));
+    let position = t.scrub.get().unwrap_or_else(|| t.position());
+    res::str::position_of(res::str::PositionOf {
+        position: clock(position),
+        duration: clock(duration),
+    })
+    .format()
 }
 
 /// The seek slider's binding: a fraction of the duration, written to the transport as a seek
@@ -4792,7 +4894,8 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
                 move || !episode(),
                 move || t.set_shuffle(!t.shuffle.get_untracked()),
                 day::id!(playing_shuffle),
-            ),
+            )
+            .a11y(|a| a.label(res::str::cmd_shuffle())),
             when(episode, move || {
                 transport_glyph(
                     res::vectors::replay_15,
@@ -4801,6 +4904,7 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
                     move || t.skip(-15.0),
                     day::id!(playing_back15),
                 )
+                .a11y(|a| a.label(res::str::cmd_back_15()))
             })
             .otherwise(move || {
                 transport_glyph(
@@ -4810,6 +4914,7 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
                     move || t.previous(),
                     day::id!(playing_previous),
                 )
+                .a11y(|a| a.label(res::str::cmd_previous()))
             }),
             play_button(t, 64.0, day::id!(playing_toggle)),
             when(episode, move || {
@@ -4820,6 +4925,7 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
                     move || t.skip(30.0),
                     day::id!(playing_fwd30),
                 )
+                .a11y(|a| a.label(res::str::cmd_forward_30()))
             })
             .otherwise(move || {
                 transport_glyph(
@@ -4829,6 +4935,7 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
                     move || t.next(),
                     day::id!(playing_next),
                 )
+                .a11y(|a| a.label(res::str::cmd_next()))
             }),
             repeat_glyph(t, day::id!(playing_repeat)),
         ))
@@ -4838,12 +4945,17 @@ fn now_playing_panel(app: App, tall: bool) -> impl Piece {
         row((
             vector(res::vectors::volume_down)
                 .tint(GREY)
+                .decorative()
                 .frame(20.0, 20.0),
             slider(t.volume)
                 .range(0.0..=1.0)
+                .a11y(|a| a.label(res::str::volume()))
                 .frame(art_size - 60.0, slider_height().max(36.0))
                 .id(day::id!(playing_volume)),
-            vector(res::vectors::volume_up).tint(GREY).frame(20.0, 20.0),
+            vector(res::vectors::volume_up)
+                .tint(GREY)
+                .decorative()
+                .frame(20.0, 20.0),
         ))
         .spacing(Space::S)
         .align(VAlign::Center),
@@ -4871,6 +4983,10 @@ fn rate_picker(t: Transport) -> impl Piece {
                         GREY
                     }
                 })
+                .a11y(move |a| {
+                    a.role(Role::Button)
+                        .selected(move || (t.rate.get() - r).abs() < 0.01)
+                })
                 .padding(Insets::symmetric(8.0, 4.0))
                 .on_tap(move || t.rate.set(r))
                 .id(day::id!(rate, format!("{r}")))
@@ -4878,6 +4994,7 @@ fn rate_picker(t: Transport) -> impl Piece {
         })
         .collect::<Vec<_>>())
     .spacing(Space::XS)
+    .a11y(|a| a.role(Role::Group).label(res::str::playback_speed()))
     .id(day::id!(rate_picker))
 }
 
@@ -4941,7 +5058,13 @@ fn with_mini(scene: Scene, page: impl Piece) -> impl Piece {
                     .spacing(1.0)
                     .align(HAlign::Leading)
                     .grow(Dimension::Both)
-                    .on_tap(move || scene.section.set(Section::Playing)),
+                    .on_tap(move || scene.section.set(Section::Playing))
+                    .a11y(move |a| {
+                        a.role(Role::Button)
+                            .label(move || now_title(t))
+                            .value(move || now_subtitle(t))
+                            .hint(res::str::open_now_playing_hint())
+                    }),
                     play_button(t, 38.0, day::id!(mini_play)),
                     transport_glyph(
                         res::vectors::skip_next,
@@ -4949,7 +5072,8 @@ fn with_mini(scene: Scene, page: impl Piece) -> impl Piece {
                         move || t.has_next(),
                         move || t.next(),
                         day::id!(mini_next),
-                    ),
+                    )
+                    .a11y(|a| a.label(res::str::cmd_next())),
                 ))
                 .spacing(Space::S)
                 .align(VAlign::Center)
@@ -5174,6 +5298,10 @@ fn shelf_tab(scene: Scene, app: App) -> impl Piece {
                         .align(HAlign::Leading)
                         .width(120.0)
                         .on_tap(move || scene.shelf_path.update(|p| p.push(ShelfRoute::Album(key))))
+                        .a11y(move |a| {
+                            a.role(Role::Button)
+                                .label(move || album_or_unknown(&slot.field(|g| g.name.clone())))
+                        })
                         .id_of(move || day::id!(shelf_album, slot.key()))
                     },
                 ),))
@@ -5216,7 +5344,7 @@ fn shelf_tab(scene: Scene, app: App) -> impl Piece {
                         .action(move || new_playlist(app, scene)),
                 ],
             )
-            .icon(Symbol::Add),
+            .icon(crate::res::vectors::plus.symbol()),
         ]
     });
     nav_stack(scene.shelf_path, root)
@@ -5305,7 +5433,7 @@ fn playlists_list(scene: Scene, app: App) -> impl Piece {
     .toolbar(move || {
         vec![
             toolbar_button(day::id!(tb_new_playlist), res::str::cmd_new_playlist())
-                .icon(Symbol::Add)
+                .icon(crate::res::vectors::plus.symbol())
                 .action(move || new_playlist(app, scene)),
         ]
     })
@@ -5573,10 +5701,10 @@ fn podcasts_tab(scene: Scene, app: App) -> impl Piece {
     .toolbar(move || {
         vec![
             toolbar_button(day::id!(tb_add_podcast), res::str::cmd_add_podcast())
-                .icon(Symbol::Add)
+                .icon(crate::res::vectors::plus.symbol())
                 .action(move || add_podcast_by_url(app, scene)),
             toolbar_button(day::id!(tb_refresh_shows), res::str::cmd_refresh())
-                .icon(Symbol::Refresh)
+                .icon(crate::res::vectors::arrow_clockwise.symbol())
                 .action(move || app.podcasts.refresh_all()),
         ]
     });
@@ -5698,7 +5826,10 @@ fn folders_rows(app: App) -> impl Piece {
         move |slot: ModelSlot<library::Folder>| {
             let id = move || slot.key();
             row((
-                vector(res::vectors::folder).tint(GREY).frame(18.0, 18.0),
+                vector(res::vectors::folder)
+                    .tint(GREY)
+                    .decorative()
+                    .frame(18.0, 18.0),
                 column((
                     label(move || {
                         let p = FolderFields::path(slot).read();
@@ -5888,6 +6019,15 @@ pub fn scrobbling_group(app: App) -> Group_ {
                             }
                         })
                         .secure(true)
+                        .a11y(|a| {
+                            a.label(move || {
+                                if crate::scrobble::SERVICE.get() == Service::ListenBrainz {
+                                    res::str::settings_token().format()
+                                } else {
+                                    res::str::settings_password().format()
+                                }
+                            })
+                        })
                         .id(day::id!(pref_password))
                         .grow(Dimension::Both),
                     button(res::str::cmd_sign_in())
